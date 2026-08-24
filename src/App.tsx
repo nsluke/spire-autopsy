@@ -6,8 +6,9 @@
  *   #/autopsy    Latest death autopsy; #/autopsy/<runId> for a specific run
  *   #/import     Landing/import screen (always reachable to add more runs)
  */
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { loadAllRuns, migrateIfNeeded } from './lib/db';
+import { autoSync, startFolderPolling } from './lib/folderSync';
 import { importDemoData, importFiles, type ImportProgress } from './lib/import';
 import { computeStats } from './lib/stats';
 import type { NormalizedRun } from './lib/types';
@@ -29,6 +30,9 @@ function useHashRoute(): string {
 export default function App() {
   const [runs, setRuns] = useState<NormalizedRun[] | null>(null);
   const [importState, setImportState] = useState<ImportProgress | null>(null);
+  // Transient "+N runs from your folder" chip after a silent folder sync.
+  const [folderNote, setFolderNote] = useState<string | null>(null);
+  const noteTimer = useRef<number | undefined>(undefined);
   const hash = useHashRoute();
 
   const reload = useCallback(async () => {
@@ -36,9 +40,29 @@ export default function App() {
     setRuns(await loadAllRuns());
   }, []);
 
+  const noteSync = useCallback(
+    (added: number) => {
+      void reload();
+      setFolderNote(`+${added} ${added === 1 ? 'run' : 'runs'} from your folder`);
+      window.clearTimeout(noteTimer.current);
+      noteTimer.current = window.setTimeout(() => setFolderNote(null), 8000);
+    },
+    [reload],
+  );
+
   useEffect(() => {
     void reload();
-  }, [reload]);
+    // Connected-folder sync: a silent catch-up on load, then a background
+    // poll so a just-finished run walks in on its own. Neither ever prompts.
+    void autoSync().then((p) => {
+      if (p && p.added > 0) noteSync(p.added);
+    });
+    const stopPolling = startFolderPolling(noteSync);
+    return () => {
+      stopPolling();
+      window.clearTimeout(noteTimer.current);
+    };
+  }, [reload, noteSync]);
 
   const handleImport = useCallback(
     async (files: File[]) => {
@@ -70,6 +94,7 @@ export default function App() {
       <Landing
         onImport={handleImport}
         onDemo={handleDemo}
+        onSynced={reload}
         importState={importState}
         hasData={hasData}
         runs={runs}
@@ -101,6 +126,11 @@ export default function App() {
           <a className={page === 'autopsy' ? 'on' : ''} href="#/autopsy">Autopsy</a>
           <a href="#/import">Add runs</a>
         </nav>
+        {folderNote && (
+          <span className="syncNote num" role="status">
+            {folderNote}
+          </span>
+        )}
         <span
           className="privacyBadge"
           title="Your run files stay in this browser. An anonymous snapshot leaves only if you click Share."

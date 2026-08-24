@@ -126,7 +126,7 @@ export default function Dropzone({ onFiles, disabled, pickerHint }: DropzoneProp
   }
 
   const hint = remembered
-    ? 'click to re-read that history folder · new runs are skipped if already imported'
+    ? 'connected — new runs sync on their own · click to re-scan right now'
     : supportsDirectoryPicker
       ? pickerHint
         ? `or click to choose the folder · ${pickerHint}`

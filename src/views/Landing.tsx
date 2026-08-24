@@ -7,11 +7,12 @@
  * Import progress is rendered from the ImportProgress stream; failures are
  * listed non-fatally.
  */
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { getMeta } from '../lib/db';
 import { LEDGER_META_KEY, type ImportProgress } from '../lib/import';
 import { fmtInt } from '../lib/idFormat';
 import { exportJournal, importJournal, JournalImportError } from '../lib/journal';
+import { disconnectFolder, folderSyncStatus, resyncWithPrompt, type FolderSyncStatus } from '../lib/folderSync';
 import { characterArt } from '../lib/art';
 import type { Ledger } from '../lib/ledger';
 import type { NormalizedRun } from '../lib/types';
@@ -27,6 +28,8 @@ export const ISSUES_URL = 'https://github.com/nsluke/spire-autopsy/issues/new/ch
 interface LandingProps {
   onImport: (files: File[]) => Promise<void>;
   onDemo: () => Promise<void>;
+  /** refresh app state after a folder resync imported runs */
+  onSynced: () => Promise<void>;
   importState: ImportProgress | null;
   hasData: boolean;
   runs: NormalizedRun[];
@@ -143,6 +146,85 @@ function ImportPanel({ p }: { p: ImportProgress }) {
  * Journal backup row: export downloads one JSON of every run + coach state;
  * import restores it (idempotent) and reloads so all views recompute.
  */
+/**
+ * The connected-folder status line (Chromium only). Four states worth words:
+ * connected (auto-syncs, offer disconnect), re-allow (browser demoted the
+ * grant to a one-click prompt), denied (point at the reconnect path), and
+ * nothing (the dropzone hint already explains the first pick).
+ */
+function FolderConnection({
+  importState,
+  onSynced,
+}: {
+  importState: ImportProgress | null;
+  onSynced: () => Promise<void>;
+}) {
+  const [status, setStatus] = useState<FolderSyncStatus>('unsupported');
+  const [busy, setBusy] = useState(false);
+
+  const refresh = useCallback(() => {
+    void folderSyncStatus().then(setStatus);
+  }, []);
+
+  // Re-check whenever an import lands — the first pick/drop stores the handle
+  // mid-import, and this row should flip to "connected" the moment it does.
+  useEffect(refresh, [refresh, importState?.phase]);
+
+  if (status === 'unsupported' || status === 'none') return null;
+
+  const resync = async () => {
+    setBusy(true);
+    try {
+      const p = await resyncWithPrompt();
+      refresh();
+      if (p && p.added > 0) await onSynced();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const disconnect = async () => {
+    await disconnectFolder();
+    refresh();
+  };
+
+  return (
+    <div className="folderRow" role="status">
+      {status === 'granted' && (
+        <>
+          <span className="folderDot on" aria-hidden="true" />
+          <span className="folderText">
+            History folder connected — new runs sync on every visit, and while this tab is open.
+          </span>
+          <button type="button" className="pill" onClick={() => void disconnect()}>
+            Disconnect
+          </button>
+        </>
+      )}
+      {status === 'prompt' && (
+        <>
+          <span className="folderDot" aria-hidden="true" />
+          <span className="folderText">Folder remembered — the browser wants one click before it reads again.</span>
+          <button type="button" className="pill on" disabled={busy} onClick={() => void resync()}>
+            {busy ? 'Syncing…' : 'Allow & sync'}
+          </button>
+        </>
+      )}
+      {status === 'denied' && (
+        <>
+          <span className="folderDot off" aria-hidden="true" />
+          <span className="folderText">
+            Folder access was denied in the browser. Disconnect, then pick the folder again to reconnect.
+          </span>
+          <button type="button" className="pill" onClick={() => void disconnect()}>
+            Disconnect
+          </button>
+        </>
+      )}
+    </div>
+  );
+}
+
 function JournalRow({ hasData }: { hasData: boolean }) {
   const fileRef = useRef<HTMLInputElement>(null);
   const [state, setState] = useState<'idle' | 'importing' | 'error'>('idle');
@@ -185,7 +267,7 @@ function JournalRow({ hasData }: { hasData: boolean }) {
   );
 }
 
-export default function Landing({ onImport, onDemo, importState, hasData, runs }: LandingProps) {
+export default function Landing({ onImport, onDemo, onSynced, importState, hasData, runs }: LandingProps) {
   const [os, setOs] = useState<OsKey>(() => detectOs());
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
   const [ledger, setLedger] = useState<Ledger | undefined>(undefined);
@@ -292,6 +374,8 @@ export default function Landing({ onImport, onDemo, importState, hasData, runs }
               : undefined
         }
       />
+
+      <FolderConnection importState={importState} onSynced={onSynced} />
 
       <div className="demoRow">
         <button type="button" className="demoBtn" onClick={() => void onDemo()} disabled={busy}>

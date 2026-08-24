@@ -309,3 +309,29 @@
 
 .landingTitle { font-family: var(--display); font-weight: 700; letter-spacing: 0.01em; }
 .landingBrand { font-family: var(--display); font-weight: 700; }
+
+/* ---- connected-folder status line ---- */
+.folderRow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 10px auto 0;
+  max-width: 560px;
+  font-size: 0.8rem;
+  color: var(--ink2);
+  text-align: left;
+}
+.folderDot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--muted);
+  box-shadow: 0 0 0 2px rgba(0, 0, 0, 0.35);
+}
+.folderDot.on {
+  background: var(--win);
+  box-shadow: 0 0 6px rgba(78, 158, 71, 0.55), 0 0 0 2px rgba(0, 0, 0, 0.35);
+}
+.folderDot.off { background: var(--loss); }
+.folderText { flex: 1; }

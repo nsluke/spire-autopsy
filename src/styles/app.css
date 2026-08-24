@@ -65,3 +65,15 @@
 
 /* display face on the brand */
 .brand { font-family: var(--display); font-weight: 700; font-size: 1.05rem; letter-spacing: 0.04em; }
+
+/* transient "+N runs from your folder" chip after a silent sync */
+.syncNote {
+  font-family: var(--mono);
+  font-size: 0.68rem;
+  letter-spacing: 0.06em;
+  color: var(--win);
+  border: 1px solid rgba(78, 158, 71, 0.4);
+  border-radius: 3px;
+  padding: 3px 9px;
+  background: rgba(78, 158, 71, 0.08);
+}
