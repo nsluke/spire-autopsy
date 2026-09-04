@@ -121,6 +121,16 @@ is injected as a `<meta>` tag at build time since Pages can't set headers.
 the header CSP from `dist/_headers` (written at build time). Bind D1 as `DB`
 if you are using the same-origin `/api/contribute` Function.
 
+**Self-hosted (LAN Pi, Caddy)**: `scripts/deploy-pi.sh` builds and rsyncs
+`dist/` to `/srv/spire-autopsy` on the host in `~/.ssh/config` as `tronbyt`,
+then reloads Caddy. Caddy serves it as plain files at `http://spire.local`
+(mDNS via `avahi-alias.service`) and on `:8792` for the host dashboard's
+liveness dot. One caveat of plain HTTP: it is not a secure context, so the
+connected-folder sync (File System Access API) is unavailable there and the
+site falls back to drag-and-drop / the folder picker — every other feature
+works. Serving over HTTPS (Caddy's internal CA, root trusted on each device)
+would lift that.
+
 ## Privacy, verifiably
 
 - Default CSP is `connect-src 'self'` (see `public/_headers` / the build-time
