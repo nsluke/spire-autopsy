@@ -70,6 +70,13 @@ export default function HpTrajectory({ report, highlightFloors, onFloorHover }: 
   const traj = report.trajectory;
   const svgRef = useRef<SVGSVGElement | null>(null);
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+  // Every hook sits ABOVE the empty-trajectory return. This one used to live
+  // below it, so switching between a run with no floors and a normal one
+  // changed the hook count and React threw mid-render.
+  const handlePointerLeave = useCallback(() => {
+    setHoverIdx(null);
+    onFloorHover?.(null);
+  }, [onFloorHover]);
   if (traj.length === 0) {
     return (
       <p className="trajEmpty">
@@ -204,10 +211,6 @@ export default function HpTrajectory({ report, highlightFloors, onFloorHover }: 
     setHoverIdx(clamped);
     onFloorHover?.(pts[clamped].floor);
   };
-  const handlePointerLeave = useCallback(() => {
-    setHoverIdx(null);
-    onFloorHover?.(null);
-  }, [onFloorHover]);
 
   // Tooltip content for the hovered floor.
   const hover = hoverIdx !== null ? traj[hoverIdx] : undefined;

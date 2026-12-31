@@ -9,13 +9,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { loadAllRuns, migrateIfNeeded } from './lib/db';
 import { autoSync, startFolderPolling } from './lib/folderSync';
-import { importDemoData, importFiles, type ImportProgress } from './lib/import';
+import { failedImport, importDemoData, importFiles, type ImportProgress } from './lib/import';
 import { computeStats } from './lib/stats';
 import type { NormalizedRun } from './lib/types';
 import Landing from './views/Landing';
 import Dashboard from './views/Dashboard';
 import Coach from './views/Coach';
 import Autopsy from './views/Autopsy';
+import CrashScreen from './components/CrashScreen';
+import ErrorBoundary from './components/ErrorBoundary';
 
 function useHashRoute(): string {
   const [hash, setHash] = useState(() => window.location.hash || '#/');
@@ -30,14 +32,22 @@ function useHashRoute(): string {
 export default function App() {
   const [runs, setRuns] = useState<NormalizedRun[] | null>(null);
   const [importState, setImportState] = useState<ImportProgress | null>(null);
+  // Set when IndexedDB itself cannot be opened or read — without it the app
+  // sat on "Reading your journal…" forever with no way out.
+  const [loadError, setLoadError] = useState<unknown>(undefined);
   // Transient "+N runs from your folder" chip after a silent folder sync.
   const [folderNote, setFolderNote] = useState<string | null>(null);
   const noteTimer = useRef<number | undefined>(undefined);
   const hash = useHashRoute();
 
   const reload = useCallback(async () => {
-    await migrateIfNeeded();
-    setRuns(await loadAllRuns());
+    try {
+      await migrateIfNeeded();
+      setRuns(await loadAllRuns());
+      setLoadError(undefined);
+    } catch (e) {
+      setLoadError(e ?? new Error('The journal could not be read.'));
+    }
   }, []);
 
   const noteSync = useCallback(
@@ -66,22 +76,31 @@ export default function App() {
 
   const handleImport = useCallback(
     async (files: File[]) => {
-      await importFiles(files, setImportState);
+      let result: ImportProgress;
+      try {
+        result = await importFiles(files, setImportState);
+      } catch (e) {
+        result = failedImport(e);
+        setImportState(result);
+      }
       await reload();
-      window.location.hash = '#/';
+      // Only leave the import screen on a clean import: a redirect used to
+      // hide the list of files that failed before anyone could read it.
+      if (result.phase === 'done' && result.failed.length === 0) window.location.hash = '#/';
     },
     [reload],
   );
 
   const handleDemo = useCallback(async () => {
-    await importDemoData(setImportState);
+    const result = await importDemoData(setImportState);
     await reload();
-    window.location.hash = '#/';
+    if (result.phase === 'done' && result.failed.length === 0) window.location.hash = '#/';
   }, [reload]);
 
   const stats = useMemo(() => (runs && runs.length ? computeStats(runs) : null), [runs]);
 
   if (runs === null) {
+    if (loadError !== undefined) return <CrashScreen error={loadError} while="loading" />;
     return <div className="loading">Reading your journal…</div>;
   }
 
@@ -138,7 +157,10 @@ export default function App() {
           0 uploads
         </span>
       </header>
-      <main className="content">{view}</main>
+      <main className="content">
+        {/* Keyed by route: an error in one view never follows you to the next. */}
+        <ErrorBoundary key={hash}>{view}</ErrorBoundary>
+      </main>
       <footer className="footer">
         Everything on this page was computed in your browser from your own run files. Nothing uploads unless you send a
         snapshot. Not affiliated with Mega Crit.

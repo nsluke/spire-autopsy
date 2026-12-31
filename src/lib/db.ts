@@ -10,8 +10,8 @@
  * Normalized runs are NOT stored: re-deriving 231 runs from raw takes <1s and
  * guarantees derived data can never go stale relative to the parser.
  */
-import { openDB, type IDBPDatabase } from 'idb';
-import { normalizeRun, summarize } from './normalize';
+import { deleteDB, openDB, type IDBPDatabase } from 'idb';
+import { normalizeRun, runFingerprint, summarize } from './normalize';
 import type { NormalizedRun, RunSummary } from './types';
 
 export const PARSER_VERSION = 1;
@@ -35,6 +35,11 @@ function db(): Promise<IDBPDatabase> {
         d.createObjectStore('summary', { keyPath: 'id' });
         d.createObjectStore('meta');
       },
+    }).catch((err: unknown) => {
+      // Never cache a failed open: the next call (a retry, or the recovery
+      // screen's erase) must get a fresh attempt, not the same rejection.
+      dbPromise = null;
+      throw err;
     });
   }
   return dbPromise;
@@ -75,9 +80,17 @@ export async function loadAllRuns(): Promise<NormalizedRun[]> {
   const d = await db();
   const raws = (await d.getAll('raw')) as RawRow[];
   const runs: NormalizedRun[] = [];
+  // The same run stored under two file names (copies made before imports were
+  // content-checked) is derived once. Rows come back in id order, so the
+  // plain "1785858459" wins over "1785858459 (1)". Nothing is deleted.
+  const seen = new Set<string>();
   for (const raw of raws) {
     try {
-      runs.push(normalizeRun(JSON.parse(raw.text), raw.fileName));
+      const run = normalizeRun(JSON.parse(raw.text), raw.fileName);
+      const print = runFingerprint(summarize(run));
+      if (seen.has(print)) continue;
+      seen.add(print);
+      runs.push(run);
     } catch {
       // tolerant: a raw row that no longer parses is skipped, never fatal
     }
@@ -117,6 +130,25 @@ export async function clearAllData(): Promise<void> {
   void tx.objectStore('summary').clear();
   void tx.objectStore('meta').clear();
   await tx.done;
+}
+
+/**
+ * The recovery screen's last resort. Clears every store; if the database
+ * cannot even be opened, deletes it outright so the next load starts clean.
+ */
+export async function eraseEverything(): Promise<void> {
+  try {
+    await clearAllData();
+  } catch {
+    const open = dbPromise;
+    dbPromise = null;
+    try {
+      (await open)?.close();
+    } catch {
+      /* it never opened */
+    }
+    await deleteDB(DB_NAME);
+  }
 }
 
 // ---- small meta helpers (dismissed leaks, directory handle) ----

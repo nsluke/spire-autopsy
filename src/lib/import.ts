@@ -5,16 +5,17 @@
  * Only *.run files are read; *.run.backup and everything else is filtered by
  * NAME before any bytes are touched.
  */
-import { getMeta, knownRunIds, setMeta, storeRuns } from './db';
+import { getMeta, knownRunIds, loadSummaries, setMeta, storeRuns } from './db';
 import { isProgressFile, LedgerParseError, parseProgressSave } from './ledger';
-import { runIdFromFileName } from './normalize';
+import { runFingerprint, runIdFromFileName } from './normalize';
 import type { ParseResponse, ParsedRow } from '../worker/parser.worker';
 
 /** IndexedDB meta key holding the parsed progress.save Ledger. */
 export const LEDGER_META_KEY = 'gameLedger';
 
 export interface ImportProgress {
-  phase: 'reading' | 'parsing' | 'storing' | 'done';
+  /** 'error' = the import stopped; `error` says why. Never left mid-phase. */
+  phase: 'reading' | 'parsing' | 'storing' | 'done' | 'error';
   done: number;
   total: number;
   added: number;
@@ -22,6 +23,66 @@ export interface ImportProgress {
   /** a progress.save was found and its ledger stored */
   ledgerCaptured: boolean;
   failed: { fileName: string; error: string }[];
+  /** set only when phase is 'error' */
+  error?: string;
+}
+
+/** An ImportProgress for an import that failed before (or outside) the pipeline. */
+export function failedImport(error: unknown): ImportProgress {
+  return {
+    phase: 'error',
+    done: 0,
+    total: 0,
+    added: 0,
+    skippedKnown: 0,
+    ledgerCaptured: false,
+    failed: [],
+    error: error instanceof Error && error.message ? error.message : 'The import could not finish.',
+  };
+}
+
+/**
+ * Drop parsed rows whose CONTENT is already imported (or repeats earlier in
+ * the same batch), whatever their file names say. Pure: the caller supplies
+ * the fingerprints already stored.
+ */
+export function dropDuplicateRows(
+  rows: ParsedRow[],
+  knownFingerprints: ReadonlySet<string>,
+): { unique: ParsedRow[]; duplicates: number } {
+  const seen = new Set(knownFingerprints);
+  const unique: ParsedRow[] = [];
+  for (const row of rows) {
+    const print = runFingerprint(row.summary);
+    if (seen.has(print)) continue;
+    seen.add(print);
+    unique.push(row);
+  }
+  return { unique, duplicates: rows.length - unique.length };
+}
+
+/**
+ * Parse file texts in the worker. Rejects — instead of waiting forever — when
+ * the worker cannot load (a stale tab after a deploy, offline before the
+ * chunk is cached), throws, or sends something unreadable. Always terminates.
+ */
+function parseInWorker(
+  files: { fileName: string; text: string }[],
+  onDone: (done: number) => void,
+): Promise<{ rows: ParsedRow[]; failed: { fileName: string; error: string }[] }> {
+  const worker = new Worker(new URL('../worker/parser.worker.ts', import.meta.url), { type: 'module' });
+  return new Promise<{ rows: ParsedRow[]; failed: { fileName: string; error: string }[] }>((resolve, reject) => {
+    worker.onmessage = (e: MessageEvent<ParseResponse>) => {
+      if (e.data.type === 'progress') onDone(e.data.done);
+      else resolve({ rows: e.data.rows, failed: e.data.failed });
+    };
+    worker.onerror = (e) => {
+      e.preventDefault();
+      reject(new Error(`The run parser stopped${e.message ? `: ${e.message}` : ''}. Reload the page and try again.`));
+    };
+    worker.onmessageerror = () => reject(new Error('The run parser sent a result that could not be read.'));
+    worker.postMessage({ type: 'parse', files });
+  }).finally(() => worker.terminate());
 }
 
 export function isRunFile(name: string): boolean {
@@ -127,20 +188,38 @@ export async function importFiles(
   allFiles: File[],
   onProgress: (p: ImportProgress) => void,
 ): Promise<ImportProgress> {
-  const runFiles = allFiles.filter((f) => isRunFile(f.name));
-  const known = await knownRunIds();
-  const fresh = runFiles.filter((f) => !known.has(runIdFromFileName(f.name)));
-  const skippedKnown = runFiles.length - fresh.length;
-
   const progress: ImportProgress = {
     phase: 'reading',
     done: 0,
-    total: fresh.length,
+    total: 0,
     added: 0,
-    skippedKnown,
+    skippedKnown: 0,
     ledgerCaptured: false,
     failed: [],
   };
+  try {
+    return await runImport(allFiles, progress, onProgress);
+  } catch (e) {
+    // Storage full, parser unavailable, database unreadable: report it and
+    // hand back a finished state. A thrown import used to leave the Landing
+    // stuck on "Parsing runs…" with every control disabled until a reload.
+    progress.phase = 'error';
+    progress.error = e instanceof Error && e.message ? e.message : 'The import could not finish.';
+    onProgress({ ...progress });
+    return progress;
+  }
+}
+
+async function runImport(
+  allFiles: File[],
+  progress: ImportProgress,
+  onProgress: (p: ImportProgress) => void,
+): Promise<ImportProgress> {
+  const runFiles = allFiles.filter((f) => isRunFile(f.name));
+  const known = await knownRunIds();
+  const fresh = runFiles.filter((f) => !known.has(runIdFromFileName(f.name)));
+  progress.total = fresh.length;
+  progress.skippedKnown = runFiles.length - fresh.length;
   onProgress({ ...progress });
 
   // progress.save rides along with any drop (or arrives alone): parse and
@@ -166,7 +245,12 @@ export async function importFiles(
 
   const texts: { fileName: string; text: string }[] = [];
   for (const f of fresh) {
-    texts.push({ fileName: f.name, text: await f.text() });
+    try {
+      texts.push({ fileName: f.name, text: await f.text() });
+    } catch {
+      // One unreadable file (moved mid-read, permission lost) fails alone.
+      progress.failed.push({ fileName: f.name, error: 'could not be read from disk' });
+    }
     progress.done++;
     if (progress.done % 20 === 0) onProgress({ ...progress });
   }
@@ -175,25 +259,22 @@ export async function importFiles(
   progress.done = 0;
   onProgress({ ...progress });
 
-  const worker = new Worker(new URL('../worker/parser.worker.ts', import.meta.url), { type: 'module' });
-  const rows = await new Promise<ParsedRow[]>((resolve) => {
-    worker.onmessage = (e: MessageEvent<ParseResponse>) => {
-      if (e.data.type === 'progress') {
-        progress.done = e.data.done;
-        onProgress({ ...progress });
-      } else {
-        progress.failed = e.data.failed;
-        resolve(e.data.rows);
-      }
-    };
-    worker.postMessage({ type: 'parse', files: texts });
+  const parsed = await parseInWorker(texts, (done) => {
+    progress.done = done;
+    onProgress({ ...progress });
   });
-  worker.terminate();
+  // Append: the ledger and read failures recorded above must survive.
+  progress.failed = [...progress.failed, ...parsed.failed];
 
   progress.phase = 'storing';
   onProgress({ ...progress });
-  await storeRuns(rows);
-  progress.added = rows.length;
+  // Second identity check, on content: a copy saved under a new name passed
+  // the file-name filter above but is the same run.
+  const knownPrints = new Set((await loadSummaries()).map(runFingerprint));
+  const { unique, duplicates } = dropDuplicateRows(parsed.rows, knownPrints);
+  await storeRuns(unique);
+  progress.added = unique.length;
+  progress.skippedKnown += duplicates;
   progress.phase = 'done';
   onProgress({ ...progress });
   return progress;
@@ -201,11 +282,26 @@ export async function importFiles(
 
 /** Demo mode: fetch bundled sample runs (real anonymous solo runs) and import them. */
 export async function importDemoData(onProgress: (p: ImportProgress) => void): Promise<ImportProgress> {
-  const index = (await (await fetch('demo/index.json')).json()) as string[];
-  const files: File[] = [];
-  for (const name of index) {
-    const text = await (await fetch(`demo/${name}`)).text();
-    files.push(new File([text], name, { type: 'application/json' }));
+  try {
+    const files: File[] = [];
+    for (const name of (await fetchDemo('index.json').then((r) => r.json())) as string[]) {
+      files.push(new File([await fetchDemo(name).then((r) => r.text())], name, { type: 'application/json' }));
+    }
+    return await importFiles(files, onProgress);
+  } catch (e) {
+    const failed = failedImport(e);
+    onProgress(failed);
+    return failed;
   }
-  return importFiles(files, onProgress);
+}
+
+async function fetchDemo(name: string): Promise<Response> {
+  let res: Response;
+  try {
+    res = await fetch(`demo/${name}`);
+  } catch {
+    throw new Error('The sample runs could not be downloaded — you may be offline.');
+  }
+  if (!res.ok) throw new Error(`The sample runs could not be downloaded (${res.status}).`);
+  return res;
 }

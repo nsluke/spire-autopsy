@@ -83,6 +83,15 @@ const playerRaw = z
   })
   .passthrough();
 
+/**
+ * Unix seconds for 2100-01-01. A start_time outside 0..this is a corrupt file
+ * (or milliseconds where seconds belong), and letting it through is fatal
+ * downstream: `new Date(t * 1000).toISOString()` throws past the Date range,
+ * which used to take the whole app down on every load once the row was stored.
+ */
+const MAX_START_TIME = 4_102_444_800;
+const IMPLAUSIBLE_START = 'start_time is not a plausible date';
+
 export const runFileSchema = z
   .object({
     schema_version: z.number(),
@@ -90,7 +99,7 @@ export const runFileSchema = z
     game_mode: z.string().optional(),
     ascension: z.number().optional(),
     seed: z.string().optional(),
-    start_time: z.number(),
+    start_time: z.number().finite().min(0, IMPLAUSIBLE_START).max(MAX_START_TIME, IMPLAUSIBLE_START),
     run_time: z.number().optional(),
     win: z.boolean(),
     was_abandoned: z.boolean().optional(),

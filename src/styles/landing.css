@@ -335,3 +335,7 @@
 }
 .folderDot.off { background: var(--loss); }
 .folderText { flex: 1; }
+
+/* ---- import / sync failures ---- */
+.importError { margin: 8px 0 0; color: var(--loss); font-size: 0.85rem; }
+.folderProblem { flex-basis: 100%; color: var(--loss); font-size: 0.8rem; }

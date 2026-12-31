@@ -13,6 +13,7 @@
  */
 import { useEffect, useMemo, useState } from 'react';
 import { detectLeaks } from '../lib/leaks';
+import { emptyStateLine, layoutCoach, strandedDrillLine } from '../lib/coachLayout';
 import { climbSummary, latestVictory, wallLine } from '../lib/climb';
 import AnalystBoard from '../components/AnalystBoard';
 import SpireSpeaks from '../components/SpireSpeaks';
@@ -28,7 +29,6 @@ import { firstSentence } from '../lib/richText';
 import RichLine from '../components/RichLine';
 import '../styles/coach.css';
 
-const MAX_LEAK_CARDS = 3;
 const DISMISSED_KEY = 'dismissedLeaks';
 const DRILL_KEY = 'activeDrill';
 const VOICE_KEY = 'coachVoice';
@@ -56,7 +56,8 @@ export default function Coach({ runs }: { runs: NormalizedRun[] }) {
   useEffect(() => {
     let alive = true;
     void getMeta<string[]>(DISMISSED_KEY).then((ids) => {
-      if (alive) setDismissed(ids ?? []);
+      // A hand-edited or foreign journal can restore anything under this key.
+      if (alive) setDismissed(Array.isArray(ids) ? ids.filter((id) => typeof id === 'string') : []);
     });
     void getMeta<ActiveDrill>(DRILL_KEY).then((d) => {
       if (alive) setActiveDrill(d ?? null);
@@ -78,28 +79,10 @@ export default function Coach({ runs }: { runs: NormalizedRun[] }) {
   // Demoted leaks are out everywhere the coach speaks — including the wall's
   // "biggest lever", which must honor the same veto as the cards.
   const climb = climbSummary(runs, leaks.filter((l) => !dismissedSet.has(l.id)));
-  const applicable = leaks.filter((l) => l.applicable);
-  const locked = leaks.filter((l) => !l.applicable);
-  // Healthy = the detector ran and found nothing to fix. Never a leak card,
-  // never "locked" — it reads as a clean bill of health in the drawer.
-  const healthy = applicable.filter((l) => l.healthy && !dismissedSet.has(l.id));
-  const demoted = applicable.filter((l) => dismissedSet.has(l.id));
-  const active = applicable.filter((l) => !dismissedSet.has(l.id) && !l.healthy);
-  const rankedLeaks = active
-    .filter((l) => l.tier === 'leak')
-    .sort((a, b) => b.expectedWinsLost - a.expectedWinsLost);
-  // The active drill's leak is pinned: a new pattern can't displace the thing
-  // the player is mid-way through practicing.
-  if (activeDrill) {
-    const i = rankedLeaks.findIndex((l) => l.id === activeDrill.leakId);
-    if (i > 0) rankedLeaks.unshift(rankedLeaks.splice(i, 1)[0]);
-  }
-  const cards = rankedLeaks.slice(0, MAX_LEAK_CARDS);
-  const drawerItems = [
-    ...rankedLeaks.slice(MAX_LEAK_CARDS),
-    ...active.filter((l) => l.tier === 'observation'),
-    ...healthy,
-  ];
+  // Which result goes where (cards, drawer, locked, demoted) is decided in
+  // lib/coachLayout.ts — pure, and tested there.
+  const layout = layoutCoach(leaks, dismissed, activeDrill?.leakId);
+  const { rankedLeaks, cards, drawerItems, locked, demoted } = layout;
 
   const persist = (next: string[]) => {
     setDismissed(next);
@@ -265,12 +248,34 @@ export default function Coach({ runs }: { runs: NormalizedRun[] }) {
           />
         ))}
 
-      {voice === 'coach' && cards.length === 0 && (
-        <p className="coachClear">
-          No glaring leak. Nothing in your runs reads like a habit costing you wins. Keep climbing — the coach speaks
-          when the evidence does.
-        </p>
+      {/* The active drill, when no card on the board carries it: without this
+          the drill could not be cleared and blocked every other one. */}
+      {voice === 'coach' && activeDrill && layout.strandedDrill && (
+        <section
+          className={
+            drillProgress?.complete
+              ? 'leakDrill drillActive drillComplete strandedDrill'
+              : 'leakDrill drillActive strandedDrill'
+          }
+          aria-label="Active drill"
+        >
+          <b>
+            {drillProgress?.complete ? 'Drill complete' : 'Drill in progress'} —{' '}
+            {DRILLS[activeDrill.leakId]?.title ?? 'a retired drill'}
+          </b>
+          <p className="strandedNote">{strandedDrillLine(layout.strandedDrill)}</p>
+          <div className="drillMetaRow">
+            <span className="num">
+              {drillProgress ? `${drillProgress.passes}/${activeDrill.targetRuns} compliant` : 'No longer graded'}
+            </span>
+            <button type="button" className="drillBtn quiet" onClick={clearDrill}>
+              {drillProgress && !drillProgress.complete ? 'Abandon' : 'Clear'}
+            </button>
+          </div>
+        </section>
       )}
+
+      {voice === 'coach' && layout.emptyState && <p className="coachClear">{emptyStateLine(layout)}</p>}
 
       {locked.length > 0 && (
         <details className="lockedCard" aria-label="Analyses that unlock with more runs">

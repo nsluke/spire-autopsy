@@ -209,6 +209,22 @@ export function summarize(run: NormalizedRun): RunSummary {
   };
 }
 
+/**
+ * Content identity of a run, independent of what its file is called.
+ *
+ * Run ids come from the file name, so "1785858459.run" and the browser's
+ * "1785858459 (1).run" used to import as two runs and count twice in every
+ * statistic. Two files describing the same run agree on all of these fields;
+ * two different runs by one player cannot share a start second AND a
+ * character, ascension, length and outcome. Built from RunSummary alone so
+ * the import path can compare against stored summaries without re-parsing.
+ */
+export function runFingerprint(
+  s: Pick<RunSummary, 'startTime' | 'character' | 'ascension' | 'runTimeSeconds' | 'floorsVisited' | 'win'>,
+): string {
+  return [s.startTime, s.character, s.ascension, s.runTimeSeconds, s.floorsVisited, s.win ? 'w' : 'l'].join('|');
+}
+
 // ---------- shared helpers used by stats, leaks, and autopsy ----------
 
 /** HP fraction (0..1) with which the player ENTERED the node at `index` — i.e. the previous node's post-state. */

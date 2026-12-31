@@ -72,6 +72,7 @@ const PHASE_LABELS: Record<ImportProgress['phase'], string> = {
   parsing: 'Parsing runs…',
   storing: 'Saving to this browser…',
   done: 'Import complete',
+  error: 'Import stopped',
 };
 
 function ImportPanel({ p }: { p: ImportProgress }) {
@@ -99,6 +100,11 @@ function ImportPanel({ p }: { p: ImportProgress }) {
         >
           <div className="progressFill" style={{ width: `${pct}%` }} />
         </div>
+      )}
+      {p.phase === 'error' && (
+        <p className="importError" role="alert">
+          {p.error ?? 'The import could not finish.'} Nothing was half-saved — you can try again.
+        </p>
       )}
       {p.phase === 'done' && (
         <ul className="importSummary">
@@ -161,6 +167,7 @@ function FolderConnection({
 }) {
   const [status, setStatus] = useState<FolderSyncStatus>('unsupported');
   const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
 
   const refresh = useCallback(() => {
     void folderSyncStatus().then(setStatus);
@@ -174,10 +181,15 @@ function FolderConnection({
 
   const resync = async () => {
     setBusy(true);
+    setProblem(null);
     try {
       const p = await resyncWithPrompt();
       refresh();
-      if (p && p.added > 0) await onSynced();
+      if (p?.phase === 'error') setProblem(p.error ?? 'The sync could not finish.');
+      else if (p && p.added > 0) await onSynced();
+    } catch {
+      // A moved, renamed or deleted folder throws while it is being listed.
+      setProblem('That folder could not be read — it may have been moved. Drop it on the page again to reconnect.');
     } finally {
       setBusy(false);
     }
@@ -221,6 +233,7 @@ function FolderConnection({
           </button>
         </>
       )}
+      {problem && <span className="folderProblem">{problem}</span>}
     </div>
   );
 }
@@ -287,7 +300,7 @@ export default function Landing({ onImport, onDemo, onSynced, importState, hasDa
     };
   }, [importDone]);
 
-  const busy = importState !== null && importState.phase !== 'done';
+  const busy = importState !== null && importState.phase !== 'done' && importState.phase !== 'error';
   const info = OS_PATHS[os];
 
   /** Select the visible path text — the manual-copy fallback of last resort. */

@@ -419,3 +419,7 @@ a.receiptLine:hover { border-color: rgba(232, 163, 61, 0.5); }
 .lockedCard > summary {
   cursor: pointer;
 }
+
+/* ---- the active drill standing alone (its leak card left the board) ---- */
+.strandedDrill { margin: 14px 0; }
+.strandedNote { margin: 6px 0 10px; color: var(--ink2); }
