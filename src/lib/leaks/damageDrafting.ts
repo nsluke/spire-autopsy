@@ -2,11 +2,26 @@
  * Detector — act-1 damage drafting (tier 'leak').
  *
  * Pro consensus (Caleb Gannon "Why You Lose in STS2"; Jorbs' Five Principles;
- * Baalorlord; STS2Guides): act 1 wants raw damage first. Gannon's benchmark is
- * enough damage for ~100 in 3 turns before the first elite, and early
- * powers/scaling picks "act like a curse". We can't see damage dealt, so the
- * honest proxy is HOW MANY ATTACK CARDS entered your deck before your first
- * act-1 elite fight (card types via the bundled metadata pack).
+ * Baalorlord; STS2Guides): act 1 wants raw damage first — enough to get
+ * through the first elite. We can't see damage dealt, so the honest proxy is
+ * HOW MANY ATTACK CARDS entered your deck before your first act-1 elite fight
+ * (card types via the bundled metadata pack).
+ *
+ * WHAT IT IS JUDGED AGAINST — and why that changed. This detector used to
+ * compare the attack count in runs you WON against runs you LOST. Tested on
+ * 20,897 solo community runs (Spire Codex bulk export, three patches, Dec
+ * 2026), that scoreboard points the other way: run win rate falls steadily
+ * from 30% at 0 early attacks to 16% at 5+, at every ascension bracket and
+ * whenever the elite was fought. The same data supports the narrower claim
+ * the rule actually makes:
+ *   - first elite met with under 3 attacks ended the run 10.7% of the time,
+ *     with 3 or more 7.3% (like-for-like by character and ascension);
+ *   - turns to clear it fall from 6.8 (0 attacks) to 5.2 (4+), and HP lost in
+ *     the fight from 33% of max to 28%.
+ * So the outcome is now the fight the rule is about: did the first act-1 elite
+ * end the run. Cohorts are first-elite FIGHTS either side of the bar, the same
+ * per-fight shape bossEntry.ts and upgradeTempo.ts use. The card says nothing
+ * about winning the run, because the evidence does not.
  *
  * "Entered your deck" counts BOTH picked card rewards (cardChoices) and cards
  * gained from shops/events (cardsGained) — an attack bought in an act-1 shop
@@ -19,15 +34,13 @@
  * union is therefore deduped by id + floor added, which collapses those pairs
  * to one card and also absorbs the log's re-add entries (a card bouncing back
  * into the deck is logged as a gain carrying its ORIGINAL floor).
- *
- * Cohorts: wins vs losses among completed runs that fought at least one act-1
- * elite (runs that never reached an elite can't be judged on pre-elite
- * drafting). Also tracked: power/scaling picks inside your first 3 picks.
  */
 import { cardType, metadataCoverage } from '../cards';
+import { displayName } from '../idFormat';
+import { deathNode } from '../normalize';
 import type { CardRef, EvidenceStrength, LeakResult, NormalizedRun } from '../types';
-import { capStrength, permutationP } from './evidence';
-import { SYNTHETIC_DELTA_CAP, healthyResult, mean1, mostRecent, n1, notYetApplicable, pctLabel, rankScore, runTag, winRate } from './helpers';
+import { capStrength, fisherTwoSided } from './evidence';
+import { healthyResult, mean1, mostRecent, n1, notYetApplicable, pctLabel, rankScore, runTag } from './helpers';
 
 const ID = 'damage-drafting';
 const TITLE = 'Act 1 wants damage first';
@@ -35,15 +48,27 @@ const MIN_COMPLETED = 20;
 /**
  * The bar. Was 2, which counting only picked rewards made nearly automatic;
  * with shop/event gains now counted too, 3 is the honest translation of
- * Gannon's "~100 damage in 3 turns" benchmark.
+ * Gannon's "~100 damage in 3 turns" benchmark. In the community data the
+ * first-elite death rate flattens from here up (8.5% at 2, 7.5% at 3, 7% at 4+).
  */
 export const ATTACK_TARGET = 3;
 
-interface DraftProfile {
+/** Fights a cohort needs before its average turns / HP lost are worth printing. */
+const MIN_COHORT = 3;
+
+export interface DraftProfile {
   run: NormalizedRun;
   attacksBeforeElite: number;
   firstEliteFloor: number;
   earlyPowerPicks: number; // powers among the first 3 picks of the run
+  /** the elite encounter met first; absent when the room logged no model id */
+  eliteId?: string;
+  /** the run ended at that elite node */
+  diedAtElite: boolean;
+  /** turns the elite room logged; 0 when not recorded */
+  eliteTurns: number;
+  /** HP lost at the elite node as a 0..1 share of max HP; undefined without a max */
+  eliteHpLost?: number;
 }
 
 /** Attack cards that entered the deck (picks + shop/event gains) before the first act-1 elite. */
@@ -73,7 +98,17 @@ export function draftProfile(run: NormalizedRun): DraftProfile | undefined {
       for (const gained of node.stats.cardsGained) countAttack(gained, node.floor);
     }
   }
-  return { run, attacksBeforeElite: attacks, firstEliteFloor: firstElite.floor, earlyPowerPicks: earlyPowers };
+  const eliteRoom = firstElite.rooms.find((r) => r.roomType === 'elite');
+  return {
+    run,
+    attacksBeforeElite: attacks,
+    firstEliteFloor: firstElite.floor,
+    earlyPowerPicks: earlyPowers,
+    eliteId: eliteRoom?.modelId,
+    diedAtElite: deathNode(run) === firstElite,
+    eliteTurns: eliteRoom?.turnsTaken ?? 0,
+    eliteHpLost: firstElite.stats.maxHp > 0 ? firstElite.stats.damageTaken / firstElite.stats.maxHp : undefined,
+  };
 }
 
 export function damageDraftingLeak(completed: NormalizedRun[]): LeakResult {
@@ -82,23 +117,38 @@ export function damageDraftingLeak(completed: NormalizedRun[]): LeakResult {
       ID,
       'leak',
       TITLE,
-      `Checks whether you draft enough damage before your first act-1 elite — the pros' top act-1 rule. Unlocks at ${MIN_COMPLETED} finished runs (you have ${completed.length}).`,
+      `Checks whether the first act-1 elite ends more of your runs when you reach it light on attacks. Unlocks at ${MIN_COMPLETED} finished runs (you have ${completed.length}).`,
     );
   }
 
-  const profiles = completed
-    .map(draftProfile)
-    .filter((p): p is DraftProfile => p !== undefined);
-  const wins = profiles.filter((p) => p.run.win);
-  const losses = profiles.filter((p) => !p.run.win);
-  if (wins.length < 3 || losses.length < 3) {
+  const profiles = completed.map(draftProfile).filter((p): p is DraftProfile => p !== undefined);
+  const light = profiles.filter((p) => p.attacksBeforeElite < ATTACK_TARGET);
+  const ready = profiles.filter((p) => p.attacksBeforeElite >= ATTACK_TARGET);
+
+  // A player who is never light isn't a data gap — with a real fight count
+  // that's the habit working, and it gets credited, not filed as "locked".
+  if (light.length === 0 && profiles.length >= 20) {
+    return healthyResult(
+      ID,
+      'leak',
+      TITLE,
+      `All ${profiles.length} of your first act-1 elites were met with ${ATTACK_TARGET}+ attacks already added. Nothing to fix.`,
+      [`first act-1 elites met with ${ATTACK_TARGET}+ attacks added: ${profiles.length}/${profiles.length}`],
+    );
+  }
+  if (light.length === 0 || ready.length === 0) {
     return notYetApplicable(
       ID,
       'leak',
       TITLE,
-      'Needs a few wins and losses that each fought an act-1 elite before it can compare your pre-elite drafting.',
+      `Comparing first-elite fights needs some met with under ${ATTACK_TARGET} attacks added and some with ${ATTACK_TARGET} or more. So far your history only has one side.`,
     );
   }
+
+  const lightDeaths = light.filter((p) => p.diedAtElite).length;
+  const readyDeaths = ready.filter((p) => p.diedAtElite).length;
+  const lightRate = lightDeaths / light.length;
+  const readyRate = readyDeaths / ready.length;
 
   // Metadata coverage guard: if the card DB doesn't know enough of the picked
   // ids (future game patch), say so instead of quietly undercounting attacks.
@@ -106,84 +156,100 @@ export function damageDraftingLeak(completed: NormalizedRun[]): LeakResult {
     r.nodes.flatMap((n) => n.stats.cardChoices.filter((c) => c.wasPicked).map((c) => c.card.id)),
   );
   const coverage = metadataCoverage(allPickedIds);
+  const earlyPowerShare = profiles.filter((p) => p.earlyPowerPicks > 0).length / profiles.length;
 
-  const winAvg = mean1(wins.map((p) => p.attacksBeforeElite));
-  const lossAvg = mean1(losses.map((p) => p.attacksBeforeElite));
-  const lowLossShare = losses.filter((p) => p.attacksBeforeElite < ATTACK_TARGET).length / losses.length;
-  const earlyPowerShare =
-    profiles.filter((p) => p.earlyPowerPicks > 0).length / profiles.length;
+  // What the fight cost, when both sides have enough fights to average.
+  const turnsOf = (list: DraftProfile[]) => list.map((p) => p.eliteTurns).filter((t) => t > 0);
+  const hpOf = (list: DraftProfile[]) => list.map((p) => p.eliteHpLost).filter((v): v is number => v !== undefined);
+  const lightTurns = turnsOf(light);
+  const readyTurns = turnsOf(ready);
+  const lightHp = hpOf(light);
+  const readyHp = hpOf(ready);
+  const meanOf = (values: number[]) => values.reduce((a, b) => a + b, 0) / values.length;
 
-  if (lossAvg >= ATTACK_TARGET) {
+  const deathsOf = (n: number) => `${n} ${n === 1 ? 'death' : 'deaths'}`;
+  const rateLines = [
+    `first act-1 elite met with under ${ATTACK_TARGET} attacks added: ${deathsOf(lightDeaths)} / ${light.length} fights (${pctLabel(lightRate)})`,
+    `met with ${ATTACK_TARGET} or more: ${deathsOf(readyDeaths)} / ${ready.length} fights (${pctLabel(readyRate)})`,
+    ...(lightTurns.length >= MIN_COHORT && readyTurns.length >= MIN_COHORT
+      ? [`turns to clear that elite: ${n1(mean1(lightTurns))} avg under the bar vs ${n1(mean1(readyTurns))} at it`]
+      : []),
+    ...(lightHp.length >= MIN_COHORT && readyHp.length >= MIN_COHORT
+      ? [`HP lost in that fight: ${pctLabel(meanOf(lightHp))} of max under the bar vs ${pctLabel(meanOf(readyHp))} at it`]
+      : []),
+    `runs picking a power inside their first 3 picks: ${pctLabel(earlyPowerShare)}`,
+    ...(coverage < 0.95
+      ? [`card metadata coverage: ${pctLabel(coverage)} of picked cards (game patch ahead of our card pack)`]
+      : []),
+  ];
+
+  if (lightDeaths + readyDeaths === 0) {
     return healthyResult(
       ID,
       'leak',
       TITLE,
-      `You add ${n1(lossAvg)} attacks before your first elite even in losses (wins: ${n1(winAvg)}) — your act-1 damage drafting matches what the pros teach.`,
+      `None of your ${profiles.length} first act-1 elite fights has ended a run — including the ${light.length} met with under ${ATTACK_TARGET} attacks added. Nothing to fix.`,
+      rateLines,
     );
   }
-  if (lossAvg >= winAvg) {
-    // No differential — but low absolute numbers aren't an endorsement.
+  if (lightRate <= readyRate) {
     return healthyResult(
       ID,
       'leak',
       TITLE,
-      `Your losses draft as much early damage as your wins (${n1(lossAvg)} vs ${n1(winAvg)} attacks before the first elite) — this isn't what separates them. The pros' bar is ${ATTACK_TARGET}, if you want a default to draft toward.`,
+      `Reaching your first elite light on attacks has not been costing you the fight: ${lightDeaths} ${lightDeaths === 1 ? 'death' : 'deaths'} in ${light.length} such fights (${pctLabel(lightRate)}), no worse than the ${pctLabel(readyRate)} when you had ${ATTACK_TARGET} or more. Nothing to fix.`,
+      rateLines,
     );
   }
 
-  const p = permutationP(
-    wins.map((x) => x.attacksBeforeElite),
-    losses.map((x) => x.attacksBeforeElite),
-  );
-  const counted: EvidenceStrength = winAvg - lossAvg >= 1 && wins.length >= 8 ? 'moderate' : 'weak';
+  // Counts say how much data there is; the exact test says whether the gap in
+  // it is beyond chance. The label is the lower of the two — see evidence.ts.
+  const p = fisherTwoSided(lightDeaths, light.length - lightDeaths, readyDeaths, ready.length - readyDeaths);
+  const counted: EvidenceStrength =
+    light.length >= 20 && ready.length >= 20 ? 'strong' : light.length >= 10 && ready.length >= 10 ? 'moderate' : 'weak';
   const strength = capStrength(counted, p);
 
-  const offenders = losses.filter((p) => p.attacksBeforeElite < ATTACK_TARGET);
-  const runReceipts = mostRecent(offenders, (p) => p.run.startTime, 5).map((p) => ({
-    runId: p.run.id,
-    label: `${runTag(p.run)} · ${p.attacksBeforeElite} ${p.attacksBeforeElite === 1 ? 'attack' : 'attacks'} added before the floor-${p.firstEliteFloor} elite${p.earlyPowerPicks > 0 ? ', a power in the first 3 picks' : ''}`,
+  const runReceipts = mostRecent(
+    light.filter((x) => x.diedAtElite),
+    (x) => x.run.startTime,
+    5,
+  ).map((x) => ({
+    runId: x.run.id,
+    label: `${runTag(x.run)} · ${displayName(x.eliteId) || 'the first elite'} ended it on floor ${x.firstEliteFloor} with ${x.attacksBeforeElite} ${x.attacksBeforeElite === 1 ? 'attack' : 'attacks'} added`,
+    enemyIds: x.eliteId ? [x.eliteId] : undefined,
   }));
-
-  // Ranking delta: MEASURED win-rate gap between on-target and light drafts
-  // when both cohorts are real; otherwise the synthetic (winAvg−lossAvg)/4,
-  // capped so it can't outrank measured gaps elsewhere.
-  const onTarget = profiles.filter((p) => p.attacksBeforeElite >= ATTACK_TARGET);
-  const light = profiles.filter((p) => p.attacksBeforeElite < ATTACK_TARGET);
-  const rateDelta =
-    onTarget.length >= 5 && light.length >= 5
-      ? Math.max(0, winRate(onTarget.map((p) => p.run)) - winRate(light.map((p) => p.run)))
-      : Math.min(SYNTHETIC_DELTA_CAP, (winAvg - lossAvg) / 4);
 
   return {
     id: ID,
     tier: 'leak',
     title: TITLE,
-    body: `Your winning runs add ${n1(winAvg)} attacks before the first elite; your losses add ${n1(lossAvg)}. Gannon's act-1 rule: raw damage first — enough for ~100 in 3 turns — and early powers play like curses.`,
+    body: `Reach your first elite with under ${ATTACK_TARGET} attacks added and it ends the run ${pctLabel(lightRate)} of the time; with ${ATTACK_TARGET} or more, ${pctLabel(readyRate)}. You were under the bar at ${light.length} of your ${profiles.length} first elites.${
+      strength === 'weak' ? ' A gap this size could still be chance.' : ''
+    }`,
     dumbbell: {
-      label: 'Attacks added before the first act-1 elite',
-      winValue: winAvg,
-      lossValue: lossAvg,
-      format: 'count',
-      sampleLabel: `${wins.length} wins vs ${losses.length} losses with an act-1 elite`,
+      label: 'Runs ended at the first act-1 elite',
+      winValue: +(readyRate * 100).toFixed(1),
+      lossValue: +(lightRate * 100).toFixed(1),
+      format: 'pct',
+      sampleLabel: `${profiles.length} first-elite fights`,
+      // Attack-count cohorts, not win/loss cohorts.
+      winLabel: `${ATTACK_TARGET}+ attacks`,
+      lossLabel: `under ${ATTACK_TARGET}`,
     },
-    receiptLines: [
-      `losses adding under ${ATTACK_TARGET} attacks pre-elite: ${pctLabel(lowLossShare)}`,
-      `runs picking a power inside their first 3 picks: ${pctLabel(earlyPowerShare)}`,
-      ...(coverage < 0.95 ? [`card metadata coverage: ${pctLabel(coverage)} of picked cards (game patch ahead of our card pack)`] : []),
-    ],
+    receiptLines: rateLines,
     runReceipts,
     confoundNote:
-      'Card offers are random — some runs are never offered good attacks. This measures the tendency, not any single draft.',
+      'Card offers are random — some runs are never offered good attacks. This card is only about getting through the first elite: it says nothing about winning the run, and a deck can clear that fight and still lose later.',
     drill: {
       title: 'Damage first',
       body: `Next 5 runs: add at least ${ATTACK_TARGET} attack cards before your first elite fight — rewards, shops, and events all count.`,
     },
     strength,
     chance: p,
-    // Per-RUN frequency: the share of ALL completed runs that met their first
-    // elite light. This used to be the share of LOSSES that did, which is a
-    // different (and larger) denominator than the win-rate gap it multiplies.
-    expectedWinsLost: rankScore(light.length / completed.length, rateDelta, strength),
+    // Per-FIGHT frequency (light first-elite fights per completed run) against
+    // a per-FIGHT death-rate gap — the bossEntry.ts shape. One first elite per
+    // run, and a death there is a lost run, so the units agree with the rest.
+    expectedWinsLost: rankScore(light.length / completed.length, lightRate - readyRate, strength),
     applicable: true,
   };
 }

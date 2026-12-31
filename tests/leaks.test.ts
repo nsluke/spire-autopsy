@@ -18,7 +18,7 @@ import { describe, expect, it } from 'vitest';
 import { normalizeRun } from '../src/lib/normalize';
 import { detectLeaks } from '../src/lib/leaks';
 import { bossEntryLeak } from '../src/lib/leaks/bossEntry';
-import { damageDraftingLeak } from '../src/lib/leaks/damageDrafting';
+import { damageDraftingLeak, draftProfile } from '../src/lib/leaks/damageDrafting';
 import { removalDisciplineLeak, STARTER_CARD_RE } from '../src/lib/leaks/removals';
 import { ASCENSION_CAP, climbSummary, latestVictory, wallLine } from '../src/lib/climb';
 import { eliteAppetite, eventTax, goldAtDeath, restDiscipline } from '../src/lib/leaks/observations';
@@ -457,47 +457,111 @@ describe('the climb (per-character walls; replaces the retired ascension-pacing 
 });
 
 describe('damage-drafting', () => {
-  // Attacks entering the deck on floor 2 — before any fixture's first elite
-  // (floors 6, 8, 9). Fixture baselines: win1776 adds 1, win1779 and loss1785 add 0.
+  // Fixture facts (attacks added before the first act-1 elite / its floor / what happened there):
+  //   loss1774  Ironclad  0 attacks, floor 6 — the elite ENDS the run
+  //   loss1785  Defect    0 attacks, floor 9 — survives it (dies to the act-2 boss)
+  //   win1776   Defect    1 attack,  floor 6 — survives
+  //   win1779   Silent    0 attacks, floor 8 — survives
+  // armedWith(n) adds n attacks on floor 2, before any of those elites.
   const ATTACKS = ['CARD.CLAW', 'CARD.BEAM_CELL', 'CARD.STRIKE_DEFECT'];
   const armedWith = (n: number) => (r: NormalizedRun) => {
     r.nodes[1].stats.cardsGained.push(...ATTACKS.slice(0, n).map((id) => ({ id, upgradeLevel: 0 })));
   };
 
-  it('fires when wins draft more early attacks than losses, in that direction only', () => {
-    const res = damageDraftingLeak([...clones(win1776, 10, armedWith(3)), ...clones(loss1785, 10)]);
+  it('profiles the first elite fight: attacks carried in, and whether it ended the run', () => {
+    expect(draftProfile(loss1774)).toMatchObject({ attacksBeforeElite: 0, firstEliteFloor: 6, diedAtElite: true });
+    expect(draftProfile(loss1785)).toMatchObject({ attacksBeforeElite: 0, firstEliteFloor: 9, diedAtElite: false });
+    expect(draftProfile(win1776)).toMatchObject({ attacksBeforeElite: 1, firstEliteFloor: 6, diedAtElite: false });
+    expect(draftProfile(loss1778)).toBeUndefined(); // died in a hallway before any elite
+    expect(draftProfile(loss1774)!.eliteHpLost).toBeGreaterThan(0);
+  });
+
+  // 10 light first elites (6 end the run, 4 survived) against 10 met with 4 attacks (none end it).
+  const firing = [...clones(loss1774, 6), ...clones(loss1785, 4), ...clones(win1776, 10, armedWith(3))];
+
+  it('fires when the first elite ends more runs that reached it light', () => {
+    const res = damageDraftingLeak(firing);
     expect(res.applicable).toBe(true);
     expect(res.healthy).toBeUndefined();
-    expect(res.dumbbell).toMatchObject({ winValue: 4, lossValue: 0, sampleLabel: '10 wins vs 10 losses with an act-1 elite' });
-    expect(res.receiptLines[0]).toBe('losses adding under 3 attacks pre-elite: 100%');
+    expect(res.receiptLines.slice(0, 2)).toEqual([
+      'first act-1 elite met with under 3 attacks added: 6 deaths / 10 fights (60%)',
+      'met with 3 or more: 0 deaths / 10 fights (0%)',
+    ]);
+    expect(res.dumbbell).toEqual({
+      label: 'Runs ended at the first act-1 elite',
+      winValue: 0,
+      lossValue: 60,
+      format: 'pct',
+      sampleLabel: '20 first-elite fights',
+      winLabel: '3+ attacks',
+      lossLabel: 'under 3',
+    });
+    expect(res.body).toBe(
+      'Reach your first elite with under 3 attacks added and it ends the run 60% of the time; with 3 or more, 0%. You were under the bar at 10 of your 20 first elites.',
+    );
+    expect(res.runReceipts).toHaveLength(5);
+    expect(res.runReceipts[0].label).toMatch(/ended it on floor 6 with 0 attacks added$/);
+  });
+
+  it('labels and ranks it per fight: 10+ fights a side and a gap beyond chance is moderate', () => {
+    const res = damageDraftingLeak(firing);
+    expect(res.chance).toBeCloseTo(0.0108, 3); // Fisher exact on 6/10 vs 0/10
     expect(res.strength).toBe('moderate');
-    expect(res.chance).toBeLessThan(0.01);
+    // 10 light fights / 20 runs × (60% − 0%) × moderate(0.6) × 100
+    expect(res.expectedWinsLost).toBeCloseTo(18, 2);
   });
 
-  it('ranks on the share of all runs that drafted light, not the share of losses', () => {
+  it('is not about winning the run: wins that drafted more attacks prove nothing', () => {
+    // The corpus the old detector fired on — wins carry 4 early attacks, losses
+    // 0 — but no first elite ended a run on either side.
     const res = damageDraftingLeak([...clones(win1776, 10, armedWith(3)), ...clones(loss1785, 10)]);
-    // 10/20 light runs × (100% − 0%) × moderate(0.6) × 100. The share of
-    // LOSSES drafting light is 10/10, which used to score this 60.
-    expect(res.expectedWinsLost).toBeCloseTo(30, 2);
+    expect(res.healthy).toBe(true);
+    expect(res.body).toBe(
+      'None of your 20 first act-1 elite fights has ended a run — including the 10 met with under 3 attacks added. Nothing to fix.',
+    );
+    expect(res.expectedWinsLost).toBe(0);
   });
 
-  it('is healthy when losses clear the bar', () => {
-    const res = damageDraftingLeak([...clones(win1776, 10), ...clones(loss1785, 10, armedWith(3))]);
+  it('is healthy when the runs that reached the elite ready are the ones it killed', () => {
+    const res = damageDraftingLeak([...clones(loss1774, 6, armedWith(3)), ...clones(loss1785, 10), ...clones(win1779, 4)]);
     expect(res.healthy).toBe(true);
-    expect(res.body).toContain('matches what the pros teach');
+    expect(res.body).toContain('has not been costing you the fight: 0 deaths in 14 such fights (0%)');
+    expect(res.receiptLines[1]).toBe('met with 3 or more: 6 deaths / 6 fights (100%)');
   });
 
-  it('is healthy when losses draft as much damage as wins, even below the bar', () => {
-    // wins 0 attacks, losses 1: nothing here separates them.
-    const res = damageDraftingLeak([...clones(win1779, 10), ...clones(loss1785, 10, armedWith(1))]);
-    expect(res.healthy).toBe(true);
-    expect(res.body).toContain("this isn't what separates them");
+  it('says a small gap could be chance, and rates it weak', () => {
+    // light: 2 deaths in 10. ready: 1 death in 10.
+    const res = damageDraftingLeak([
+      ...clones(loss1774, 2),
+      ...clones(loss1785, 8),
+      ...clones(loss1774, 1, armedWith(3)),
+      ...clones(win1776, 9, armedWith(3)),
+    ]);
+    expect(res.healthy).toBeUndefined();
+    expect(res.strength).toBe('weak');
+    expect(res.chance).toBeGreaterThan(0.5);
+    expect(res.body).toMatch(/ A gap this size could still be chance\.$/);
+  });
+
+  it('needs fights on both sides of the bar, and credits a player who is never light', () => {
+    const allLight = damageDraftingLeak([...clones(loss1774, 10), ...clones(loss1785, 10)]);
+    expect(allLight.applicable).toBe(false);
+    expect(allLight.body).toContain('only has one side');
+    const neverLight = damageDraftingLeak(clones(win1776, 20, armedWith(3)));
+    expect(neverLight.healthy).toBe(true);
+    expect(neverLight.receiptLines).toEqual(['first act-1 elites met with 3+ attacks added: 20/20']);
   });
 
   it('declines below 20 completed runs and speaks at 20', () => {
-    const nineteen = [...clones(win1776, 9, armedWith(3)), ...clones(loss1785, 10)];
+    const nineteen = [...clones(loss1774, 6), ...clones(loss1785, 3), ...clones(win1776, 10, armedWith(3))];
     expect(damageDraftingLeak(nineteen).applicable).toBe(false);
-    expect(damageDraftingLeak([...nineteen, ...clones(win1776, 1, armedWith(3))]).applicable).toBe(true);
+    expect(damageDraftingLeak([...nineteen, ...clones(loss1785, 1)]).applicable).toBe(true);
+  });
+
+  it('never promises wins: the card and its caveat stay on the first elite', () => {
+    const res = damageDraftingLeak(firing);
+    expect(res.confoundNote).toContain('says nothing about winning the run');
+    expect(`${res.body} ${res.receiptLines.join(' ')}`).not.toMatch(/winning runs|your wins|your losses/i);
   });
 });
 
@@ -614,15 +678,17 @@ describe('potion-hoarding (promoted to a leak)', () => {
     expect(beltAtLastFight(loss1774)).toBe(0);
   });
 
-  it('credits a player who spends them: no gap, no hoarding deaths, no card', () => {
+  it('credits a player who opens the belt: no hoarding deaths, no card', () => {
     const res = potionHoarding(corpusMain);
     expect(res.applicable).toBe(true);
     expect(res.healthy).toBe(true);
     expect(res.tier).toBe('leak');
+    // 16 elite/boss deaths: 14 at the boss (2 potions thrown), 2 to an elite (empty belt).
     expect(res.receiptLines).toEqual([
-      'elite/boss fights that got a potion: 63/98 in wins (64%) vs 42/72 in losses (58%)',
       'elite/boss deaths that entered the killing fight holding 2+ potions and threw none: 0/16',
+      'elite/boss fights that got a potion: 105/170 (62%)',
     ]);
+    expect(res.body).toMatch(/^None of your 16 elite or boss deaths ended with 2\+ potions unthrown\./);
   });
 
   it('never counts a hallway death in the denominator of an elite/boss statistic', () => {
@@ -641,7 +707,7 @@ describe('potion-hoarding (promoted to a leak)', () => {
     const res = potionHoarding(corpus);
     // 16 deaths in the corpus, but only the 10 boss deaths are judged here.
     expect(corpus.filter((r) => !r.win && !r.abandoned)).toHaveLength(16);
-    expect(res.receiptLines[1]).toBe(
+    expect(res.receiptLines[0]).toBe(
       'elite/boss deaths that entered the killing fight holding 2+ potions and threw none: 10/10',
     );
   });
@@ -656,24 +722,69 @@ describe('potion-hoarding (promoted to a leak)', () => {
     const res = potionHoarding(corpus);
     expect(res.healthy).toBeFalsy();
     expect(res.receiptLines).toEqual([
-      'elite/boss fights that got a potion: 63/98 in wins (64%) vs 28/72 in losses (39%)',
       // all 16 deaths here ARE elite/boss deaths (14 at the boss, 2 to an elite)
       'elite/boss deaths that entered the killing fight holding 2+ potions and threw none: 14/16',
+      'elite/boss fights that got a potion: 91/170 (54%)',
     ]);
-    expect(res.dumbbell).toEqual({
-      label: 'Elite/boss fights that got a potion',
-      winValue: 64.3,
-      lossValue: 38.9,
-      format: 'pct',
-      sampleLabel: '98 fights in wins vs 72 in losses',
-    });
+    expect(res.body).toMatch(/^14 of your 16 elite or boss deaths \(88%\) entered the fight that killed you holding 2\+ potions/);
     expect(res.runReceipts).toHaveLength(5);
     expect(res.runReceipts[0].label).toContain('died to The Insatiable holding 2 potions, none thrown');
     expect(res.runReceipts[0].enemyIds).toEqual(['ENCOUNTER.THE_INSATIABLE_BOSS']);
-    expect(res.confoundNote).toBeTruthy();
     expect(res.drill?.title).toBe('Throw them at the boss');
-    // 16 of 30 runs leave most hard fights unarmed × the measured win-rate gap
-    expect(res.expectedWinsLost).toBeCloseTo(32, 1);
+    expect(res.drill?.body).toContain('never die with the belt shut');
+  });
+
+  it('rests on a count, not a comparison: no dumbbell, no chance figure, never strong', () => {
+    const sixteen = potionHoarding([
+      ...clones(win1779, 7),
+      ...clones(win1776, 7),
+      ...clones(loss1785, 14, hoardingDeath),
+      ...clones(loss1774, 2),
+    ]);
+    expect(sixteen.dumbbell).toBeUndefined();
+    expect(sixteen.chance).toBeUndefined();
+    expect(sixteen.strength).toBe('weak'); // 88% of deaths, but only 16 of them
+    // 14 hoarding deaths / 30 runs × the flat 0.1 guess × weak(0.3) × 100
+    expect(sixteen.expectedWinsLost).toBeCloseTo(1.4, 2);
+
+    const twenty = potionHoarding([...clones(loss1785, 20, hoardingDeath), ...clones(win1779, 5)]);
+    expect(twenty.strength).toBe('moderate'); // 20 deaths, all of them hoarding
+    expect(twenty.expectedWinsLost).toBeCloseTo(4.8, 2); // 20/25 × 0.1 × 0.6 × 100
+  });
+
+  it('is healthy under a quarter of elite/boss deaths, and says how many', () => {
+    const res = potionHoarding([
+      ...clones(win1779, 7),
+      ...clones(win1776, 7),
+      ...clones(loss1785, 3, hoardingDeath),
+      ...clones(loss1785, 11),
+      ...clones(loss1774, 2),
+    ]);
+    expect(res.healthy).toBe(true); // 3 of 16 is 19%
+    expect(res.body).toMatch(/^Only 3 of your 16 elite or boss deaths ended with 2\+ potions unthrown\./);
+  });
+
+  it('does not read fewer potions in losing runs as evidence of anything', () => {
+    // Losses throw nothing at any elite or boss EXCEPT the fight that kills
+    // them. The old wins-vs-losses comparison fired on exactly this; in
+    // community data that comparison points the wrong way, and it is gone.
+    const quietUntilTheEnd = (r: NormalizedRun) => {
+      r.nodes.forEach((node, i) => {
+        const hard = node.rooms.some((x) => x.roomType === 'elite' || x.roomType === 'boss');
+        if (hard && i !== r.nodes.length - 1) node.stats.potionsUsed = [];
+      });
+    };
+    const res = potionHoarding([...clones(win1779, 7), ...clones(win1776, 7), ...clones(loss1785, 16, quietUntilTheEnd)]);
+    expect(res.healthy).toBe(true);
+    expect(res.receiptLines[0]).toMatch(/threw none: 0\/16$/);
+    expect(res.receiptLines.join(' ')).not.toMatch(/in wins|in losses/);
+  });
+
+  it('needs five elite or boss deaths before it speaks', () => {
+    const res = potionHoarding([...clones(win1779, 17), ...clones(loss1785, 3, hoardingDeath)]);
+    expect(res.applicable).toBe(false);
+    expect(res.body).toContain('at least 5 runs that ended in an elite or boss fight, and your history has 3');
+    expect(potionHoarding([...clones(win1779, 15), ...clones(loss1785, 5, hoardingDeath)]).applicable).toBe(true);
   });
 });
 

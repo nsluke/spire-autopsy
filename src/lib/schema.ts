@@ -6,7 +6,10 @@
  *  - EVERY list/object field is optional: the game omits empty lists entirely.
  *  - Unknown fields must never fail a parse (.passthrough() everywhere) —
  *    early-access patches add fields at any time.
- *  - The only null observed anywhere is event variable string_value.
+ *  - Nulls: event variable string_value, and — seen in community files, never
+ *    in the original audit corpus — killed_by_event. Both killed_by fields
+ *    therefore accept null as well as absence; one such file in 44,133 was
+ *    being rejected outright as "not a recognizable run file".
  */
 import { z } from 'zod';
 
@@ -103,8 +106,8 @@ export const runFileSchema = z
     run_time: z.number().optional(),
     win: z.boolean(),
     was_abandoned: z.boolean().optional(),
-    killed_by_encounter: z.string().optional(),
-    killed_by_event: z.string().optional(),
+    killed_by_encounter: z.string().nullish(),
+    killed_by_event: z.string().nullish(),
     acts: z.array(z.string()).optional(),
     modifiers: z.array(z.object({ id: z.string() }).passthrough()).optional(),
     players: z.array(playerRaw).min(1),

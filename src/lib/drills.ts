@@ -20,7 +20,7 @@ import { ACT1_ADD_TARGET, deckAdditions, deckBloatContext } from './leaks/deckBl
 import { LOW_BOSS_ENTRY } from './leaks/helpers';
 import { TURN_TARGET, hallwayFights, medianHallwayTurns } from './leaks/fightPacing';
 import { meetings, nemesisContext } from './leaks/nemesis';
-import { HELD_BAR, beltAtLastFight, hardFights } from './leaks/potions';
+import { HELD_BAR, beltAtLastFight, diedInHardFight, isHoardingDeath } from './leaks/potions';
 import { REAL_SPEND, richShopGold } from './leaks/removals';
 import { bossEntries, upgradeTarget, UPGRADES_PER_ACT } from './leaks/upgradeTempo';
 import type { NormalizedRun } from './types';
@@ -166,7 +166,7 @@ export const DRILLS: Record<string, DrillDef> = {
   'potion-hoarding': {
     leakId: 'potion-hoarding',
     title: 'Throw them at the boss',
-    assignment: `Every elite and boss gets a potion. Reaching the last fight of a run holding ${HELD_BAR}+ potions unthrown is a miss.`,
+    assignment: `Never die with the belt shut. Reaching the fight that ends a run holding ${HELD_BAR}+ potions unthrown is a miss.`,
     targetRuns: 5,
     grade(run) {
       // The belt is only exactly known at the run's LAST node, so that is the
@@ -356,12 +356,10 @@ const RATE_FNS: Record<string, (run: NormalizedRun, ctx?: DrillContext) => numbe
     if (!profile) return undefined;
     return profile.attacksBeforeElite < ATTACK_TARGET ? 1 : 0;
   },
-  // potions.ts headline: elite/boss fights that got no potion.
-  'potion-hoarding': (run) => {
-    const fights = hardFights(run);
-    if (!fights.length) return undefined;
-    return fights.filter((n) => n.stats.potionsUsed.length === 0).length / fights.length;
-  },
+  // potions.ts headline: of the runs that died in an elite or boss fight, the
+  // ones that died holding 2+ potions unthrown. Runs that ended any other way
+  // are not judged by the card, so they are not points on its curve.
+  'potion-hoarding': (run) => (diedInHardFight(run) ? (isHoardingDeath(run) ? 1 : 0) : undefined),
   // deckBloat.ts headline: act-1 drafts over THIS player's bar — the number the
   // card quotes, not the genre default it starts from.
   'deck-bloat': (run, ctx) =>

@@ -309,6 +309,29 @@ describe('deck-bloat trend uses the bar the card quotes', () => {
   });
 });
 
+describe('potion-hoarding trend follows the card: hoarding deaths among elite/boss deaths', () => {
+  const hoarded = mutate(lossDefect, (r) => {
+    r.player.potions = ['POTION.FIRE_POTION', 'POTION.BLOCK_POTION'];
+    r.nodes[32].stats.potionsUsed = [];
+  });
+
+  it('plots only runs that died in an elite or boss fight', () => {
+    const runs = [
+      ...Array.from({ length: 6 }, (_, i) => at(hoarded, T0 + i * 100)), // died at the boss, belt shut
+      ...Array.from({ length: 5 }, (_, i) => at(winSilent, T0 + 700 + i * 10)), // wins: not judged
+      ...Array.from({ length: 6 }, (_, i) => at(lossDefect, T0 + 1000 + i * 100)), // died at the boss, threw 2
+    ];
+    const trend = behaviorTrend('potion-hoarding', runs, 4)!;
+    expect(trend).toHaveLength(12); // the 5 wins are not points on the curve
+    expect(trend[3].rate).toBe(1);
+    expect(trend[trend.length - 1].rate).toBe(0);
+  });
+
+  it('has no curve until enough such deaths exist', () => {
+    expect(behaviorTrend('potion-hoarding', Array.from({ length: 12 }, (_, i) => at(winSilent, T0 + i)), 4)).toBeUndefined();
+  });
+});
+
 describe('nemesis declines wherever its detector declines', () => {
   const INSATIABLE = 'ENCOUNTER.THE_INSATIABLE_BOSS';
 

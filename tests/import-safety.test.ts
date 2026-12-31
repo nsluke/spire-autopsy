@@ -52,6 +52,27 @@ describe('start_time bounds', () => {
   });
 });
 
+describe('null where the game usually omits', () => {
+  // One community file in 44,133 carried `killed_by_event: null` and was
+  // rejected as "not a recognizable run file".
+  it('accepts null killed-by fields and reads them as absent', () => {
+    const run = normalizeRun({ ...rawFixture('1785858459'), killed_by_event: null, killed_by_encounter: null }, 'a.run');
+    expect(run.killedByEvent).toBeUndefined();
+    expect(run.killedByEncounter).toBeUndefined();
+    expect(run.nodes).toHaveLength(33);
+  });
+
+  it('still reads a real killer, and still treats NONE.NONE as nobody', () => {
+    expect(normalizeRun(rawFixture('1785858459'), 'a.run').killedByEncounter).toBe('ENCOUNTER.THE_INSATIABLE_BOSS');
+    const none = normalizeRun({ ...rawFixture('1785858459'), killed_by_event: 'NONE.NONE' }, 'b.run');
+    expect(none.killedByEvent).toBeUndefined();
+  });
+
+  it('still rejects a killed-by field of the wrong type', () => {
+    expect(() => normalizeRun({ ...rawFixture('1785858459'), killed_by_event: 7 }, 'c.run')).toThrow(RunParseError);
+  });
+});
+
 describe('run identity is content, not file name', () => {
   const raw = rawFixture('1785858459');
 
