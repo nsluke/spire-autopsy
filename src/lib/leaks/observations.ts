@@ -3,7 +3,9 @@
  * the leaks. All gate on >= 15 completed runs (plus their own denominators).
  *
  *  - elite-appetite:  act-1 elites fought per run, wins vs losses, among runs
- *                     that reached act 2 (same confound guard as removals).
+ *                     that reached act 2 (same confound guard as removals),
+ *                     plus how the FIRST elite went either side of the attack
+ *                     bar, across every run that fought one.
  *  - gold-at-death:   median gold carried into the death fight; only flagged
  *                     when that median exceeds 150.
  *  - event-tax:       event damage as a share of act-1 damage taken.
@@ -16,9 +18,9 @@
 import { displayName } from '../idFormat';
 import { deathNode, entryGold, entryHpPct, hasRoom } from '../normalize';
 import type { EvidenceStrength, LeakResult, NormalizedRun } from '../types';
-import { ATTACK_TARGET, draftProfile } from './damageDrafting';
-import { capStrength, permutationP } from './evidence';
-import { healthyResult, mean1, median, mostRecent, n1, notYetApplicable, pctLabel, rankScore, runTag, winRate } from './helpers';
+import { ATTACK_TARGET, firstEliteSplit } from './damageDrafting';
+import { P_MODERATE, capStrength, permutationP } from './evidence';
+import { healthyResult, mean1, median, mostRecent, n1, notYetApplicable, pctLabel, rankScore, runTag } from './helpers';
 import { richShopGold } from './removals';
 
 const MIN_COMPLETED = 15;
@@ -31,6 +33,9 @@ const MIN_COMPLETED = 15;
  * 2.2 against 2.2 read as "you have room to pick those fights more selectively".
  */
 const MIN_ELITE_GAP = 0.5;
+
+/** First-elite fights each side of the attack bar before the split is printed. */
+const MIN_SPLIT_FIGHTS = 5;
 
 function act1Elites(run: NormalizedRun): number {
   let count = 0;
@@ -68,19 +73,22 @@ export function eliteAppetite(completed: NormalizedRun[]): LeakResult {
   const lossAvg = mean1(losses.map(act1Elites));
   const winsLean = winAvg > lossAvg;
 
-  // Conditioned on deck power (Aug 2026): "fight more elites" is only advice
-  // if the deck can kill them, so the runs that fought an act-1 elite are
-  // split by the same attack count damage-drafting measures, and the two
-  // cohorts' win rates are reported instead of one undifferentiated average.
-  const withProfile = reachedAct2
-    .map((run) => ({ run, profile: draftProfile(run) }))
-    .filter((p): p is { run: NormalizedRun; profile: NonNullable<ReturnType<typeof draftProfile>> } => !!p.profile);
-  const ready = withProfile.filter((p) => p.profile.attacksBeforeElite >= ATTACK_TARGET);
-  const light = withProfile.filter((p) => p.profile.attacksBeforeElite < ATTACK_TARGET);
-  const powerLine =
-    ready.length >= 5 && light.length >= 5
-      ? `first act-1 elite met with ${ATTACK_TARGET}+ attacks drafted: ${pctLabel(winRate(ready.map((p) => p.run)))} win rate across ${ready.length} runs vs ${pctLabel(winRate(light.map((p) => p.run)))} across ${light.length} runs that met it lighter`
-      : undefined;
+  // "Fight more elites" is only advice if the deck can get through them, so
+  // the note also reports how the FIRST one went either side of the attack bar.
+  //
+  // This used to split run WIN rate by that bar ("it is the deck that
+  // decides"). On 20,897 solo community runs (Spire Codex bulk export, Dec
+  // 2026) that comparison points the other way — win rate falls as early
+  // attacks rise — while the fight itself behaves as the rule says: the first
+  // elite ended 10.7% of runs met under the bar against 7.3% at it. So the
+  // split is now damage-drafting's own: did the first elite end the run. It
+  // counts every run that fought an act-1 elite, not only the act-2+ ones
+  // above — a run that died at that elite never reached act 2.
+  const split = firstEliteSplit(completed);
+  const hasSplit = split.light.length >= MIN_SPLIT_FIGHTS && split.ready.length >= MIN_SPLIT_FIGHTS;
+  const powerLine = hasSplit
+    ? `first act-1 elite, every run that fought one: ended the run ${split.lightDeaths}/${split.light.length} times met with under ${ATTACK_TARGET} attacks added (${pctLabel(split.lightRate)}) vs ${split.readyDeaths}/${split.ready.length} with ${ATTACK_TARGET} or more (${pctLabel(split.readyRate)})`
+    : undefined;
 
   const eliteLine = `act-1 elites per run: ${winAvg} across ${wins.length} wins vs ${lossAvg} across ${losses.length} act-2+ losses`;
   if (Math.abs(winAvg - lossAvg) < MIN_ELITE_GAP) {
@@ -93,15 +101,16 @@ export function eliteAppetite(completed: NormalizedRun[]): LeakResult {
     );
   }
 
-  // The deck-power split is only an argument when it points the way the
-  // sentence claims. When lighter drafts won MORE, say that instead.
-  const readyRate = winRate(ready.map((p) => p.run));
-  const lightRate = winRate(light.map((p) => p.run));
-  const powerSentence = !powerLine
+  // The split is only an argument when it points the way the sentence claims
+  // and the gap is past chance. Otherwise the numbers are stated as they are.
+  const rates = `${pctLabel(split.lightRate)} of the time when reached with under ${ATTACK_TARGET} attacks added, ${pctLabel(split.readyRate)} with ${ATTACK_TARGET} or more`;
+  const powerSentence = !hasSplit
     ? ''
-    : readyRate > lightRate
-      ? ` It is the deck that decides: meeting the first elite with ${ATTACK_TARGET}+ attacks drafted, you win ${pctLabel(readyRate)} of the time; meeting it lighter, ${pctLabel(lightRate)}.`
-      : ` Drafting ${ATTACK_TARGET}+ attacks before the first elite has not been the difference here: those runs won ${pctLabel(readyRate)} of the time, the lighter ones ${pctLabel(lightRate)}.`;
+    : split.lightRate <= split.readyRate
+      ? ` Reaching the first one light on attacks has not made it deadlier for you: it ended the run ${rates}.`
+      : split.p < P_MODERATE
+        ? ` Be ready for the first one: it ended the run ${rates}.`
+        : ` The first one ended the run ${rates}; a gap that size could still be chance.`;
 
   const base = winsLean
     ? `Wins average ${n1(winAvg)} act-1 elites; act-2+ losses average ${n1(lossAvg)}. Gannon's math says 3 act-1 elites ≈ +3 relics, +1 rare card, ~+100 gold — the runs you win are collecting that; the runs you lose are starving for it by act 2.`
@@ -132,7 +141,7 @@ export function eliteAppetite(completed: NormalizedRun[]): LeakResult {
     receiptLines: [eliteLine, ...(powerLine ? [powerLine] : [])],
     runReceipts,
     confoundNote:
-      'Strong starts make elite fights safer, so healthy runs take more of them — elites are partly a marker of a run already going well. The deck-power split conditions on attacks drafted before the FIRST elite, not the deck you took into the third one.',
+      'Strong starts make elite fights safer, so healthy runs take more of them — elites are partly a marker of a run already going well. The attack split is only about getting through the first elite: it counts every run that fought one, and says nothing about winning the run.',
     strength: 'weak',
     expectedWinsLost: rankScore(1, Math.abs(winAvg - lossAvg) / 5, 'weak'),
     applicable: true,

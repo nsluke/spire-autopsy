@@ -18,7 +18,7 @@ import { describe, expect, it } from 'vitest';
 import { normalizeRun } from '../src/lib/normalize';
 import { detectLeaks } from '../src/lib/leaks';
 import { bossEntryLeak } from '../src/lib/leaks/bossEntry';
-import { damageDraftingLeak, draftProfile } from '../src/lib/leaks/damageDrafting';
+import { damageDraftingLeak, draftProfile, firstEliteSplit } from '../src/lib/leaks/damageDrafting';
 import { removalDisciplineLeak, STARTER_CARD_RE } from '../src/lib/leaks/removals';
 import { ASCENSION_CAP, climbSummary, latestVictory, wallLine } from '../src/lib/climb';
 import { eliteAppetite, eventTax, goldAtDeath, restDiscipline } from '../src/lib/leaks/observations';
@@ -503,6 +503,18 @@ describe('damage-drafting', () => {
     expect(res.runReceipts[0].label).toMatch(/ended it on floor 6 with 0 attacks added$/);
   });
 
+  it('firstEliteSplit counts fights and deaths either side of the bar', () => {
+    const split = firstEliteSplit([...firing, ...clones(loss1778, 3)]); // hallway deaths fought no elite
+    expect(split.profiles).toHaveLength(20);
+    expect([split.lightDeaths, split.light.length, split.readyDeaths, split.ready.length]).toEqual([6, 10, 0, 10]);
+    expect([split.lightRate, split.readyRate]).toEqual([0.6, 0]);
+    expect(split.p).toBeCloseTo(0.0108, 3);
+    // One-sided histories divide by nothing and claim nothing.
+    expect(firstEliteSplit(clones(loss1785, 5))).toMatchObject({ lightRate: 0, readyRate: 0, p: 1 });
+    // A run that got through its first elite ready and lost later is not a death there.
+    expect(firstEliteSplit(clones(loss1785, 5, armedWith(3)))).toMatchObject({ readyDeaths: 0, lightRate: 0, readyRate: 0 });
+  });
+
   it('labels and ranks it per fight: 10+ fights a side and a gap beyond chance is moderate', () => {
     const res = damageDraftingLeak(firing);
     expect(res.chance).toBeCloseTo(0.0108, 3); // Fisher exact on 6/10 vs 0/10
@@ -579,21 +591,60 @@ describe('observations', () => {
     });
   });
 
-  it('elite-appetite conditions the advice on whether the deck could kill them', () => {
-    // Three extra attacks drafted before the floor-6 elite puts these runs on
-    // the ready side of the same bar damage-drafting uses.
-    const armed = (r: NormalizedRun) => {
-      r.nodes[1].stats.cardsGained.push(
-        { id: 'CARD.CLAW', upgradeLevel: 0 },
-        { id: 'CARD.BEAM_CELL', upgradeLevel: 0 },
-        { id: 'CARD.STRIKE_DEFECT', upgradeLevel: 0 },
-      );
-    };
+  // Three attacks added on floor 2, before any first elite: the ready side of
+  // the bar damage-drafting uses.
+  const armed = (r: NormalizedRun) => {
+    r.nodes[1].stats.cardsGained.push(
+      { id: 'CARD.CLAW', upgradeLevel: 0 },
+      { id: 'CARD.BEAM_CELL', upgradeLevel: 0 },
+      { id: 'CARD.STRIKE_DEFECT', upgradeLevel: 0 },
+    );
+  };
+
+  it('elite-appetite splits the first elite by whether it ended the run, not by run wins', () => {
+    // 10 light first elites (6 end the run in act 1, 4 survive into act 2)
+    // against 10 met with 4 attacks that all survive.
+    const obs = eliteAppetite([...clones(win1776, 10, armed), ...clones(loss1785, 4), ...clones(loss1774, 6)]);
+    expect(obs.receiptLines).toEqual([
+      'act-1 elites per run: 1 across 10 wins vs 2 across 4 act-2+ losses',
+      // the six act-1 deaths count here, though they are not act-2+ runs
+      'first act-1 elite, every run that fought one: ended the run 6/10 times met with under 3 attacks added (60%) vs 0/10 with 3 or more (0%)',
+    ]);
+    expect(obs.body).toMatch(
+      / Be ready for the first one: it ended the run 60% of the time when reached with under 3 attacks added, 0% with 3 or more\.$/,
+    );
+    expect(obs.confoundNote).toContain('says nothing about winning the run');
+  });
+
+  it('elite-appetite states a first-elite gap that could be chance as exactly that', () => {
+    // 2/10 against 0/10: Fisher p is about 0.47.
+    const obs = eliteAppetite([...clones(win1776, 10, armed), ...clones(loss1785, 8), ...clones(loss1774, 2)]);
+    expect(obs.body).toMatch(
+      / The first one ended the run 20% of the time when reached with under 3 attacks added, 0% with 3 or more; a gap that size could still be chance\.$/,
+    );
+    expect(obs.body).not.toContain('Be ready for the first one');
+  });
+
+  it('elite-appetite no longer reads run wins off the attack count', () => {
+    // The corpus the old split called "the deck decides": every win armed,
+    // every loss light — and no first elite ended a run on either side.
     const obs = eliteAppetite([...clones(win1776, 10, armed), ...clones(loss1785, 10)]);
     expect(obs.receiptLines[1]).toBe(
-      'first act-1 elite met with 3+ attacks drafted: 100% win rate across 10 runs vs 0% across 10 runs that met it lighter',
+      'first act-1 elite, every run that fought one: ended the run 0/10 times met with under 3 attacks added (0%) vs 0/10 with 3 or more (0%)',
     );
-    expect(obs.body).toContain('It is the deck that decides');
+    expect(obs.body).toMatch(
+      / Reaching the first one light on attacks has not made it deadlier for you: it ended the run 0% of the time when reached with under 3 attacks added, 0% with 3 or more\.$/,
+    );
+    expect(`${obs.body} ${obs.receiptLines.join(' ')}`).not.toMatch(/deck that decides|win rate|those runs won/);
+  });
+
+  it('elite-appetite leaves the split out until both sides have 5 first elites', () => {
+    const armedWins = (n: number) => clones(win1776, n, armed);
+    const four = eliteAppetite([...armedWins(4), ...clones(win1776, 6), ...clones(loss1785, 10)]);
+    expect(four.receiptLines).toHaveLength(1);
+    expect(four.body).toMatch(/pick those fights more selectively\.$/);
+    const five = eliteAppetite([...armedWins(5), ...clones(win1776, 5), ...clones(loss1785, 10)]);
+    expect(five.receiptLines).toHaveLength(2);
   });
 
   it('elite-appetite gives no advice when wins and losses fight the same number', () => {
@@ -606,21 +657,20 @@ describe('observations', () => {
     expect(obs.body).not.toMatch(/more selectively|starving/);
   });
 
-  it('elite-appetite never says the deck decides when lighter drafts won more', () => {
-    const armed = (r: NormalizedRun) => {
-      r.nodes[1].stats.cardsGained.push(
-        { id: 'CARD.CLAW', upgradeLevel: 0 },
-        { id: 'CARD.BEAM_CELL', upgradeLevel: 0 },
-        { id: 'CARD.STRIKE_DEFECT', upgradeLevel: 0 },
-      );
-    };
-    // The LOSSES are the ready side here: 3+ attacks drafted, and every one lost.
-    const obs = eliteAppetite([...clones(win1776, 10), ...clones(loss1785, 10, armed)]);
+  it('elite-appetite says so when the ready side is the one the first elite killed', () => {
+    // Six armed runs die at the first elite; none of the 14 light ones do.
+    const obs = eliteAppetite([...clones(loss1774, 6, armed), ...clones(win1776, 4), ...clones(loss1785, 10)]);
     expect(obs.healthy).toBeUndefined(); // 1 elite in wins vs 2 in losses is a real gap
-    expect(obs.body).not.toContain('It is the deck that decides');
-    expect(obs.body).toContain(
-      'Drafting 3+ attacks before the first elite has not been the difference here: those runs won 0% of the time, the lighter ones 100%.',
+    expect(obs.body).not.toContain('Be ready for the first one');
+    expect(obs.body).toMatch(
+      / Reaching the first one light on attacks has not made it deadlier for you: it ended the run 0% of the time when reached with under 3 attacks added, 100% with 3 or more\.$/,
     );
+  });
+
+  it('elite-appetite keeps the first-elite line in the receipts when elite counts match', () => {
+    const obs = eliteAppetite([...clones(win1779, 10, armed), ...clones(loss1785, 10)]);
+    expect(obs.healthy).toBe(true);
+    expect(obs.receiptLines[1]).toMatch(/^first act-1 elite, every run that fought one: ended the run 0\/10 times/);
   });
 
   it('gold-at-death reports a clean bill of health when the median is modest', () => {

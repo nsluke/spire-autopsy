@@ -111,6 +111,45 @@ export function draftProfile(run: NormalizedRun): DraftProfile | undefined {
   };
 }
 
+/** First act-1 elite fights either side of the attack bar, and how many ended the run. */
+export interface FirstEliteSplit {
+  profiles: DraftProfile[];
+  /** met with under ATTACK_TARGET attacks added */
+  light: DraftProfile[];
+  /** met with ATTACK_TARGET or more */
+  ready: DraftProfile[];
+  lightDeaths: number;
+  readyDeaths: number;
+  /** share of light fights that ended the run; 0 when there are none */
+  lightRate: number;
+  readyRate: number;
+  /** Fisher exact, two-sided, on deaths either side of the bar */
+  p: number;
+}
+
+/**
+ * The one comparison the community data supports for early attacks: did the
+ * first act-1 elite end the run, under the bar against at it. Shared by this
+ * card and the elite-appetite note so the two can never quote different numbers.
+ */
+export function firstEliteSplit(completed: NormalizedRun[]): FirstEliteSplit {
+  const profiles = completed.map(draftProfile).filter((p): p is DraftProfile => p !== undefined);
+  const light = profiles.filter((p) => p.attacksBeforeElite < ATTACK_TARGET);
+  const ready = profiles.filter((p) => p.attacksBeforeElite >= ATTACK_TARGET);
+  const lightDeaths = light.filter((p) => p.diedAtElite).length;
+  const readyDeaths = ready.filter((p) => p.diedAtElite).length;
+  return {
+    profiles,
+    light,
+    ready,
+    lightDeaths,
+    readyDeaths,
+    lightRate: light.length ? lightDeaths / light.length : 0,
+    readyRate: ready.length ? readyDeaths / ready.length : 0,
+    p: fisherTwoSided(lightDeaths, light.length - lightDeaths, readyDeaths, ready.length - readyDeaths),
+  };
+}
+
 export function damageDraftingLeak(completed: NormalizedRun[]): LeakResult {
   if (completed.length < MIN_COMPLETED) {
     return notYetApplicable(
@@ -121,9 +160,7 @@ export function damageDraftingLeak(completed: NormalizedRun[]): LeakResult {
     );
   }
 
-  const profiles = completed.map(draftProfile).filter((p): p is DraftProfile => p !== undefined);
-  const light = profiles.filter((p) => p.attacksBeforeElite < ATTACK_TARGET);
-  const ready = profiles.filter((p) => p.attacksBeforeElite >= ATTACK_TARGET);
+  const { profiles, light, ready, lightDeaths, readyDeaths, lightRate, readyRate, p } = firstEliteSplit(completed);
 
   // A player who is never light isn't a data gap — with a real fight count
   // that's the habit working, and it gets credited, not filed as "locked".
@@ -144,11 +181,6 @@ export function damageDraftingLeak(completed: NormalizedRun[]): LeakResult {
       `Comparing first-elite fights needs some met with under ${ATTACK_TARGET} attacks added and some with ${ATTACK_TARGET} or more. So far your history only has one side.`,
     );
   }
-
-  const lightDeaths = light.filter((p) => p.diedAtElite).length;
-  const readyDeaths = ready.filter((p) => p.diedAtElite).length;
-  const lightRate = lightDeaths / light.length;
-  const readyRate = readyDeaths / ready.length;
 
   // Metadata coverage guard: if the card DB doesn't know enough of the picked
   // ids (future game patch), say so instead of quietly undercounting attacks.
@@ -204,7 +236,6 @@ export function damageDraftingLeak(completed: NormalizedRun[]): LeakResult {
 
   // Counts say how much data there is; the exact test says whether the gap in
   // it is beyond chance. The label is the lower of the two — see evidence.ts.
-  const p = fisherTwoSided(lightDeaths, light.length - lightDeaths, readyDeaths, ready.length - readyDeaths);
   const counted: EvidenceStrength =
     light.length >= 20 && ready.length >= 20 ? 'strong' : light.length >= 10 && ready.length >= 10 ? 'moderate' : 'weak';
   const strength = capStrength(counted, p);
