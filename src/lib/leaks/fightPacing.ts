@@ -18,6 +18,7 @@
  */
 import { displayName } from '../idFormat';
 import type { EvidenceStrength, LeakResult, NormalizedRun } from '../types';
+import { capStrength, fisherTwoSided } from './evidence';
 import {
   SYNTHETIC_DELTA_CAP,
   healthyResult,
@@ -131,7 +132,11 @@ export function fightPacing(completed: NormalizedRun[]): LeakResult {
     enemyIds: f.encounterId ? [f.encounterId] : undefined,
   }));
 
-  const strength: EvidenceStrength = gapPp >= 15 && winFights.length >= 50 && lossFights.length >= 50 ? 'moderate' : 'weak';
+  const winSlowCount = winFights.filter((f) => f.turns > TURN_TARGET).length;
+  const lossSlowCount = lossFights.filter((f) => f.turns > TURN_TARGET).length;
+  const p = fisherTwoSided(lossSlowCount, lossFights.length - lossSlowCount, winSlowCount, winFights.length - winSlowCount);
+  const counted: EvidenceStrength = gapPp >= 15 && winFights.length >= 50 && lossFights.length >= 50 ? 'moderate' : 'weak';
+  const strength = capStrength(counted, p);
 
   return {
     id: ID,
@@ -154,6 +159,7 @@ export function fightPacing(completed: NormalizedRun[]): LeakResult {
       body: `Next 5 runs: keep the median act-1/2 hallway fight at ${TURN_TARGET} turns or under. When a reward offers damage that ends fights a turn sooner, take it.`,
     },
     strength,
+    chance: p,
     expectedWinsLost: rankScore(slowFreq, rateDelta, strength),
     applicable: true,
   };

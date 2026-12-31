@@ -18,6 +18,7 @@ import { describe, expect, it } from 'vitest';
 import { normalizeRun } from '../src/lib/normalize';
 import { detectLeaks } from '../src/lib/leaks';
 import { bossEntryLeak } from '../src/lib/leaks/bossEntry';
+import { damageDraftingLeak } from '../src/lib/leaks/damageDrafting';
 import { removalDisciplineLeak, STARTER_CARD_RE } from '../src/lib/leaks/removals';
 import { ASCENSION_CAP, climbSummary, latestVictory, wallLine } from '../src/lib/climb';
 import { eliteAppetite, eventTax, goldAtDeath, restDiscipline } from '../src/lib/leaks/observations';
@@ -167,6 +168,24 @@ describe('boss-entry-hp', () => {
     expect(res.healthy).toBe(true);
   });
 
+  it('big samples are not strong evidence when the gap could be chance', () => {
+    // 8 low-entry deaths (2 low entries each), 6 healthy-entry deaths (1 low +
+    // 1 healthy each), 6 wins (3 healthy each):
+    //   low 22 fights, 8 deaths (36%); healthy 24 fights, 6 deaths (25%).
+    // 20+ fights a side used to make this "strong" with a "1.5× deadlier" badge.
+    const res = bossEntryLeak([...clones(loss1785, 8), ...clones(loss1785, 6, healthyDeathEntry), ...clones(win1779, 6)]);
+    expect(res.receiptLines).toEqual([
+      'boss fights entered under 60% HP: 8 deaths / 22 fights (36%)',
+      'boss fights entered at 60%+ HP: 6 deaths / 24 fights (25%)',
+    ]);
+    expect(res.healthy).toBeUndefined();
+    expect(res.chance).toBeGreaterThan(0.3);
+    expect(res.strength).toBe('weak');
+    expect(res.ratioBadge).toBeUndefined();
+    expect(res.body).toContain('could still be chance');
+    expect(res.body).not.toContain('half-decided at the door');
+  });
+
   it('ranks by the documented heuristic and carries strength + confound note', () => {
     // freq 24/30 × delta (10/24 − 4/46) × strong(1) × 100
     expect(leak.expectedWinsLost).toBeCloseTo(26.38, 2);
@@ -189,18 +208,111 @@ describe('removal-discipline', () => {
     expect(STARTER_CARD_RE.test('CARD.DEFENDER')).toBe(false);
   });
 
-  it('compares act-1 removals and starters over act-2+ runs only', () => {
+  it('compares act-1 removals over act-2+ runs only', () => {
     expect(leak.applicable).toBe(true);
     expect(leak.receiptLines[0]).toBe(
       'act-1 removals per run (act-2+ runs only): 1 across 14 wins vs 2 across 14 losses',
     );
+  });
+
+  it('refuses to compare final decks against losses that died a whole act earlier', () => {
+    // Every loss here died in act 2; the wins ran three acts. Their final
+    // decks differ by run length before they differ by habit, so the starters
+    // line reports the wins alone and says why there is no comparison.
+    expect(leak.receiptLines[2]).toBe(
+      'starter Strikes+Defends in final deck: 6.5 avg in wins — fewer than 3 losses reached act 3, so there is no fair comparison yet',
+    );
+  });
+
+  it('with no gap in the decks, rests on the shop habit and says so in the title', () => {
+    // Losses remove MORE in act 1 here (2 vs 1), so there is no deck gap to
+    // report. What is left: the 21 runs that shopped past a removal (7 Silent
+    // wins + 14 Defect losses) won 7, the 9 that never did (7 Defect wins + 2
+    // Ironclad losses) won 7.
+    expect(leak.healthy).toBeUndefined();
+    expect(leak.title).toBe('Shopping past the removal');
+    expect(leak.body).toBe(
+      'Runs where you shopped past a removal win 33% of the time; runs where you never did, 78%. At 70% of rich shop visits you spent real gold — none of it on the removal.',
+    );
     expect(leak.dumbbell).toEqual({
-      label: 'Starter cards left in final deck',
-      winValue: 6.5,
-      lossValue: 4,
-      format: 'count',
-      sampleLabel: '14 wins vs 14 act-2+ losses',
+      label: 'Win rate',
+      winValue: 77.8,
+      lossValue: 33.3,
+      format: 'pct',
+      sampleLabel: '9 runs vs 21 runs',
+      winLabel: 'never shopped past',
+      lossLabel: 'shopped past a removal',
     });
+    expect(leak.receiptLines[3]).toBe(
+      'runs that shopped past a removal: 33% won across 21 vs 78% across the 9 that never did',
+    );
+  });
+
+  it('ranks on runs, not shop visits — one run that skips three shops counts once', () => {
+    // 21/30 runs × (7/9 − 7/21) × weak(0.3) × 100. The old per-VISIT
+    // frequency was 49/30, which more than doubled this score.
+    expect(leak.strength).toBe('weak'); // only 9 runs on the clean side
+    expect(leak.expectedWinsLost).toBeCloseTo(9.33, 2);
+    expect(leak.chance).toBeGreaterThan(0.01);
+    expect(leak.chance).toBeLessThan(0.1);
+  });
+
+  it('compares final decks only against losses that got as deep as the wins', () => {
+    const asLoss = (r: NormalizedRun) => {
+      r.win = false;
+    };
+    // 10 Defect wins (4 starters), 10 three-act losses (9 starters), and 5
+    // act-2 deaths (4 starters) that must NOT dilute the losing side to 7.3.
+    const res = removalDisciplineLeak([...clones(win1776, 10), ...clones(win1779, 10, asLoss), ...clones(loss1785, 5)]);
+    expect(res.title).toBe('Starter cards overstay their welcome');
+    expect(res.dumbbell).toEqual({
+      label: 'Starter cards left in final deck',
+      winValue: 4,
+      lossValue: 9,
+      format: 'count',
+      sampleLabel: '10 wins vs 10 losses that reached act 3',
+    });
+    expect(res.body).toMatch(
+      /^Your winning decks end the run with 4\.0 starter cards; losses that got just as deep end with 9\.0\./,
+    );
+    expect(res.body).not.toContain('into act 2'); // it is the final deck, and now says so
+    expect(res.strength).toBe('strong');
+    expect(res.chance).toBeLessThan(0.01);
+  });
+
+  it('is a clean bill of health when wins and losses thin the deck the same way', () => {
+    // The same run as a win and as a loss: identical removals, identical decks.
+    const res = removalDisciplineLeak([
+      ...clones(win1779, 10),
+      ...clones(win1779, 10, (r) => {
+        r.win = false;
+      }),
+    ]);
+    expect(res.applicable).toBe(true);
+    expect(res.healthy).toBe(true);
+    expect(res.expectedWinsLost).toBe(0);
+    expect(res.body).toMatch(/^Removal is not what separates your wins from your losses/);
+  });
+
+  it('never accuses a player who removes at every shop and keeps no starters', () => {
+    const tidy = (r: NormalizedRun) => {
+      r.player.deck = r.player.deck.filter((c) => !STARTER_CARD_RE.test(c.id));
+      for (const node of r.nodes) {
+        if (node.rooms.some((x) => x.roomType === 'shop')) {
+          node.stats.cardsRemoved = [{ id: 'CARD.STRIKE_SILENT', upgradeLevel: 0 }];
+        }
+      }
+    };
+    const res = removalDisciplineLeak([
+      ...clones(win1779, 10, tidy),
+      ...clones(win1779, 10, (r) => {
+        tidy(r);
+        r.win = false;
+      }),
+    ]);
+    expect(res.healthy).toBe(true);
+    expect(res.receiptLines[1]).toMatch(/none on removal: 0\/\d+ \(0%\)$/);
+    expect(res.body).toContain('no rich shop went by without one');
   });
 
   it('counts only the rich shops where real gold was spent on something else', () => {
@@ -344,6 +456,51 @@ describe('the climb (per-character walls; replaces the retired ascension-pacing 
   });
 });
 
+describe('damage-drafting', () => {
+  // Attacks entering the deck on floor 2 — before any fixture's first elite
+  // (floors 6, 8, 9). Fixture baselines: win1776 adds 1, win1779 and loss1785 add 0.
+  const ATTACKS = ['CARD.CLAW', 'CARD.BEAM_CELL', 'CARD.STRIKE_DEFECT'];
+  const armedWith = (n: number) => (r: NormalizedRun) => {
+    r.nodes[1].stats.cardsGained.push(...ATTACKS.slice(0, n).map((id) => ({ id, upgradeLevel: 0 })));
+  };
+
+  it('fires when wins draft more early attacks than losses, in that direction only', () => {
+    const res = damageDraftingLeak([...clones(win1776, 10, armedWith(3)), ...clones(loss1785, 10)]);
+    expect(res.applicable).toBe(true);
+    expect(res.healthy).toBeUndefined();
+    expect(res.dumbbell).toMatchObject({ winValue: 4, lossValue: 0, sampleLabel: '10 wins vs 10 losses with an act-1 elite' });
+    expect(res.receiptLines[0]).toBe('losses adding under 3 attacks pre-elite: 100%');
+    expect(res.strength).toBe('moderate');
+    expect(res.chance).toBeLessThan(0.01);
+  });
+
+  it('ranks on the share of all runs that drafted light, not the share of losses', () => {
+    const res = damageDraftingLeak([...clones(win1776, 10, armedWith(3)), ...clones(loss1785, 10)]);
+    // 10/20 light runs × (100% − 0%) × moderate(0.6) × 100. The share of
+    // LOSSES drafting light is 10/10, which used to score this 60.
+    expect(res.expectedWinsLost).toBeCloseTo(30, 2);
+  });
+
+  it('is healthy when losses clear the bar', () => {
+    const res = damageDraftingLeak([...clones(win1776, 10), ...clones(loss1785, 10, armedWith(3))]);
+    expect(res.healthy).toBe(true);
+    expect(res.body).toContain('matches what the pros teach');
+  });
+
+  it('is healthy when losses draft as much damage as wins, even below the bar', () => {
+    // wins 0 attacks, losses 1: nothing here separates them.
+    const res = damageDraftingLeak([...clones(win1779, 10), ...clones(loss1785, 10, armedWith(1))]);
+    expect(res.healthy).toBe(true);
+    expect(res.body).toContain("this isn't what separates them");
+  });
+
+  it('declines below 20 completed runs and speaks at 20', () => {
+    const nineteen = [...clones(win1776, 9, armedWith(3)), ...clones(loss1785, 10)];
+    expect(damageDraftingLeak(nineteen).applicable).toBe(false);
+    expect(damageDraftingLeak([...nineteen, ...clones(win1776, 1, armedWith(3))]).applicable).toBe(true);
+  });
+});
+
 describe('observations', () => {
   it('elite-appetite compares act-1 elites among act-2+ runs', () => {
     const obs = eliteAppetite(corpusMain);
@@ -373,6 +530,33 @@ describe('observations', () => {
       'first act-1 elite met with 3+ attacks drafted: 100% win rate across 10 runs vs 0% across 10 runs that met it lighter',
     );
     expect(obs.body).toContain('It is the deck that decides');
+  });
+
+  it('elite-appetite gives no advice when wins and losses fight the same number', () => {
+    // Silent wins and Defect losses both fight 2 act-1 elites.
+    const obs = eliteAppetite([...clones(win1779, 10), ...clones(loss1785, 10)]);
+    expect(obs.applicable).toBe(true);
+    expect(obs.healthy).toBe(true);
+    expect(obs.expectedWinsLost).toBe(0);
+    expect(obs.body).toContain('about the same rate');
+    expect(obs.body).not.toMatch(/more selectively|starving/);
+  });
+
+  it('elite-appetite never says the deck decides when lighter drafts won more', () => {
+    const armed = (r: NormalizedRun) => {
+      r.nodes[1].stats.cardsGained.push(
+        { id: 'CARD.CLAW', upgradeLevel: 0 },
+        { id: 'CARD.BEAM_CELL', upgradeLevel: 0 },
+        { id: 'CARD.STRIKE_DEFECT', upgradeLevel: 0 },
+      );
+    };
+    // The LOSSES are the ready side here: 3+ attacks drafted, and every one lost.
+    const obs = eliteAppetite([...clones(win1776, 10), ...clones(loss1785, 10, armed)]);
+    expect(obs.healthy).toBeUndefined(); // 1 elite in wins vs 2 in losses is a real gap
+    expect(obs.body).not.toContain('It is the deck that decides');
+    expect(obs.body).toContain(
+      'Drafting 3+ attacks before the first elite has not been the difference here: those runs won 0% of the time, the lighter ones 100%.',
+    );
   });
 
   it('gold-at-death reports a clean bill of health when the median is modest', () => {
@@ -566,7 +750,12 @@ describe('upgrade-tempo', () => {
     expect(leak.dumbbell?.lossLabel).toBe('under the bar');
     expect(leak.ratioBadge).toBeUndefined(); // only 14 fights on the stocked side
     expect(leak.runReceipts[0].label).toContain('met The Insatiable with 2 upgrades banked, needed 6');
-    expect(leak.expectedWinsLost).toBeCloseTo(28, 1); // 56/30 short entries × 25pp × moderate
+    // 56/30 short entries × 25pp × weak. Counts alone would say moderate (14+
+    // fights each side), but 14/56 against 0/14 is about 6 in 100 by chance,
+    // and moderate needs under 5.
+    expect(leak.strength).toBe('weak');
+    expect(leak.chance).toBeCloseTo(0.0568, 3);
+    expect(leak.expectedWinsLost).toBeCloseTo(14, 1);
   });
 
   it('credits a player who always arrives stocked', () => {
@@ -736,7 +925,36 @@ describe('latestVictory', () => {
     again.startTime = 9_999_999_999; // newest of everything, including the loss clones
     const v = latestVictory([prior, again, ...clones(loss1785, 3)])!;
     expect(v.newFrontier).toBe(false);
-    expect(v.nextTarget).toBe(6);
+    // A8 is already beaten, so the wall is A9 — not the A6 above this win.
+    expect(v.nextTarget).toBe(9);
+  });
+
+  it('a first win below the level being played leaves the wall where it was', () => {
+    // Three Silent losses at A8, then a first Silent win at A6. The wall is
+    // still A8: announcing A7 here would point the player down.
+    const attempts = clones(win1779, 3, (r) => {
+      r.win = false;
+      r.ascension = 8;
+    });
+    const firstWin = clones(win1779, 1)[0];
+    firstWin.ascension = 6;
+    firstWin.startTime = 9_999_999_999;
+    const runs = [...attempts, firstWin];
+    const v = latestVictory(runs)!;
+    expect(v.newFrontier).toBe(true);
+    expect(v.nextTarget).toBe(8);
+    // ...and it is the same number the wall panel prints, by construction.
+    const wall = climbSummary(runs, []).walls.find((w) => w.character === 'CHARACTER.SILENT')!;
+    expect(v.nextTarget).toBe(wall.target);
+  });
+
+  it('always agrees with the wall panel on every test corpus', () => {
+    for (const runs of [corpusMain, [...clones(win1779, 4), ...clones(loss1785, 6)], [...clones(win1776, 3)]]) {
+      const v = latestVictory(runs);
+      if (!v) continue;
+      const wall = climbSummary(runs, []).walls.find((w) => w.character === v.character)!;
+      expect(v.nextTarget).toBe(wall.summited ? undefined : wall.target);
+    }
   });
 
   it('a win at the cap has nothing above it to take', () => {

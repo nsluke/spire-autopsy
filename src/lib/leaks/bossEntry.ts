@@ -14,6 +14,7 @@
 import { displayName } from '../idFormat';
 import { deathNode, entryHpPct, hasRoom } from '../normalize';
 import type { EvidenceStrength, LeakResult, NormalizedRun } from '../types';
+import { capStrength, fisherTwoSided } from './evidence';
 import { LOW_BOSS_ENTRY, healthyResult, mostRecent, notYetApplicable, pctLabel, rankScore, runTag } from './helpers';
 
 const ID = 'boss-entry-hp';
@@ -109,19 +110,27 @@ export function bossEntryLeak(completed: NormalizedRun[]): LeakResult {
   const bigSamples = low.length >= 20 && healthy.length >= 20;
   const bothSolid = low.length >= 10 && healthy.length >= 10;
 
+  // Sample counts say how much data there is; the exact test says whether the
+  // gap in it is beyond chance. The label is the lower of the two.
+  const p = fisherTwoSided(lowDeaths, low.length - lowDeaths, healthyDeaths, healthy.length - healthyDeaths);
+  let counted: EvidenceStrength = 'weak';
+  if (lowRate > healthyRate) {
+    if (bigSamples) counted = 'strong';
+    else if (bothSolid) counted = 'moderate';
+  }
+  const strength = capStrength(counted, p);
+
+  // A headline multiplier is a strong claim, so it needs strong evidence.
   const ratioBadge =
-    bigSamples && healthyRate > 0 && lowRate > healthyRate
+    strength === 'strong' && bigSamples && healthyRate > 0 && lowRate > healthyRate
       ? `${(lowRate / healthyRate).toFixed(1)}× deadlier`
       : undefined;
 
-  let strength: EvidenceStrength = 'weak';
-  if (lowRate > healthyRate) {
-    if (bigSamples) strength = 'strong';
-    else if (bothSolid) strength = 'moderate';
-  }
-
+  const rates = `Enter a boss under 60% HP and it ends your run ${pctLabel(lowRate)} of the time — arrive healthy and that drops to ${pctLabel(healthyRate)}.`;
   const body = bothSolid
-    ? `Enter a boss under 60% HP and it ends your run ${pctLabel(lowRate)} of the time — arrive healthy and that drops to ${pctLabel(healthyRate)}. The fight is half-decided at the door.`
+    ? strength === 'weak'
+      ? `${rates} A gap this size could still be chance; more boss fights will settle it.`
+      : `${rates} The fight is half-decided at the door.`
     : `${low.length} boss ${low.length === 1 ? 'fight' : 'fights'} entered below 60% HP so far (${lowDeaths} ${lowDeaths === 1 ? 'death' : 'deaths'}). Small sample — a nudge, not a verdict.`;
 
   const lowEntryDeaths = low.filter((f) => f.died);
@@ -155,6 +164,7 @@ export function bossEntryLeak(completed: NormalizedRun[]): LeakResult {
       body: 'Next 5 runs: route the last stretch of each act to reach the boss above 60% — rest site, potion, or the quieter path.',
     },
     strength,
+    chance: p,
     expectedWinsLost: rankScore(low.length / completed.length, lowRate - healthyRate, strength),
     applicable: true,
   };

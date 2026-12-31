@@ -38,6 +38,7 @@ import { attackIntents, biggestHit, debuffsApplied, dossier, isMultiHit, multiHi
 import { characterName, displayName, encounterTier } from '../idFormat';
 import { completedRuns, deathNode, entryHpPct } from '../normalize';
 import type { EvidenceStrength, LeakResult, NormalizedRun } from '../types';
+import { capStrength, fisherTwoSided } from './evidence';
 import {
   LOW_BOSS_ENTRY,
   healthyResult,
@@ -518,6 +519,9 @@ export function nemesisLeak(completed: NormalizedRun[]): LeakResult {
   // omits the quoted number is the one line a player would go looking for.
   const orderedGaps = entryGap ? [entryGap, ...gaps.filter((g) => g !== entryGap)] : gaps;
 
+  // This fight's death rate against every other fight's, as a 2×2 table.
+  const p = fisherTwoSided(deaths, met.length - deaths, otherDeaths, others.length - otherDeaths);
+
   const receiptLines = [
     `${name}: ${deaths} deaths / ${met.length} meetings (${rateLabel(rate)})`,
     `every other encounter in the same runs: ${otherDeaths} deaths / ${others.length} meetings (${rateLabel(otherRate)})`,
@@ -527,8 +531,9 @@ export function nemesisLeak(completed: NormalizedRun[]): LeakResult {
     ...(facts.receipt ? [facts.receipt] : []),
   ];
 
-  const strength: EvidenceStrength =
+  const counted: EvidenceStrength =
     met.length >= 30 && deaths >= 10 ? 'strong' : met.length >= 20 && deaths >= 5 ? 'moderate' : 'weak';
+  const strength = capStrength(counted, p);
 
   const runReceipts = mostRecent(died, (m) => m.run.startTime, 5).map((m) => ({
     runId: m.run.id,
@@ -608,6 +613,7 @@ export function nemesisLeak(completed: NormalizedRun[]): LeakResult {
     drillBar: bar,
     drillSubject: chosen,
     strength,
+    chance: p,
     expectedWinsLost: rankScore(met.length / completed.length, rate - otherRate, strength),
     applicable: true,
   };

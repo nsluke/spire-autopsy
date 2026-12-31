@@ -10,6 +10,7 @@
  * leak's drill is running, this card's drill offer is dimmed. A card with an
  * active drill opens its drawer by default: the grades are the feedback loop.
  */
+import { chanceLabel } from '../lib/leaks/evidence';
 import { useState } from 'react';
 import type { DrillProgress } from '../lib/drills';
 import { firstSentence } from '../lib/richText';
@@ -161,7 +162,10 @@ export default function LeakCard({
             ))}
             {leak.confoundNote && <p className="confoundNote">{leak.confoundNote}</p>}
             <div className="demoteRow">
-              <span className="strengthTag">evidence: {leak.strength}</span>
+              <span className="strengthTag">
+                evidence: {leak.strength}
+                {chanceLabel(leak.chance) && <> · {chanceLabel(leak.chance)}</>}
+              </span>
               <button type="button" className="demoteBtn" onClick={() => onDemote(leak.id)}>
                 This is deliberate — demote
               </button>

@@ -66,6 +66,27 @@ export interface ClimbSummary {
   leverTitle?: string;
 }
 
+/**
+ * The one definition of a character's wall. climbSummary and latestVictory
+ * both use it — they used to compute it separately, and after a first win at
+ * A6 by a character already playing A8 the victory line announced "the wall
+ * moves to A7" directly above a panel that said A8. That pointed down, which
+ * is the one thing this module exists to prevent.
+ */
+function wallOf(
+  characterRuns: NormalizedRun[],
+  effectiveCap: number,
+): { frontier: number | null; target: number; summited: boolean } {
+  const wins = characterRuns.filter((r) => r.win);
+  const frontier = wins.length ? Math.max(...wins.map((r) => r.ascension)) : null;
+  const highestPlayed = Math.max(...characterRuns.map((r) => r.ascension));
+  const summited = frontier !== null && frontier >= effectiveCap;
+  const target = summited
+    ? effectiveCap
+    : Math.min(effectiveCap, Math.max(frontier === null ? 0 : frontier + 1, highestPlayed));
+  return { frontier, target, summited };
+}
+
 export function climbSummary(runs: NormalizedRun[], leaks: LeakResult[]): ClimbSummary {
   const completed = completedRuns(runs);
   const effectiveCap = Math.max(ASCENSION_CAP, ...completed.map((r) => r.ascension));
@@ -79,14 +100,8 @@ export function climbSummary(runs: NormalizedRun[], leaks: LeakResult[]): ClimbS
 
   const walls: CharacterWall[] = [];
   for (const [character, characterRuns] of byCharacter) {
-    const wins = characterRuns.filter((r) => r.win);
-    const frontier = wins.length ? Math.max(...wins.map((r) => r.ascension)) : null;
-    const highestPlayed = Math.max(...characterRuns.map((r) => r.ascension));
+    const { frontier, target, summited } = wallOf(characterRuns, effectiveCap);
     const lastPlayed = Math.max(...characterRuns.map((r) => r.startTime));
-    const summited = frontier !== null && frontier >= effectiveCap;
-    const target = summited
-      ? effectiveCap
-      : Math.min(effectiveCap, Math.max(frontier === null ? 0 : frontier + 1, highestPlayed));
 
     const atTarget = characterRuns.filter((r) => r.ascension === target);
     const deathsByAct: [number, number, number] = [0, 0, 0];
@@ -159,7 +174,11 @@ export interface LatestVictory {
   ascension: number;
   /** the win raised this character's frontier — a new highest level beaten */
   newFrontier: boolean;
-  /** the wall the character now faces (undefined when the cap is beaten) */
+  /**
+   * The wall the character faces after this win — the SAME target
+   * climbSummary reports, so it is never below a level already attempted.
+   * Undefined when the cap is beaten.
+   */
   nextTarget?: number;
 }
 
@@ -179,10 +198,14 @@ export function latestVictory(runs: NormalizedRun[]): LatestVictory | undefined 
     (r) => r.win && r.player.character === latest.player.character && r.id !== latest.id,
   );
   const priorFrontier = priorWins.length ? Math.max(...priorWins.map((r) => r.ascension)) : null;
+  const wall = wallOf(
+    completed.filter((r) => r.player.character === latest.player.character),
+    effectiveCap,
+  );
   return {
     character: latest.player.character,
     ascension: latest.ascension,
     newFrontier: priorFrontier === null || latest.ascension > priorFrontier,
-    nextTarget: latest.ascension >= effectiveCap ? undefined : Math.min(effectiveCap, latest.ascension + 1),
+    nextTarget: wall.summited ? undefined : wall.target,
   };
 }

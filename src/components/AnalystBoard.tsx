@@ -12,6 +12,7 @@
  * Read-only surface: drills are the Coach voice's instrument, so this board
  * reports drill state but never starts or clears one.
  */
+import { chanceLabel } from '../lib/leaks/evidence';
 import type { DrillProgress, DrillVerdict } from '../lib/drills';
 import RichLine from './RichLine';
 import type { DumbbellStat, LeakResult, NormalizedRun } from '../lib/types';
@@ -135,6 +136,11 @@ function EvidenceCell({ leak }: { leak: LeakResult }) {
         </p>
       )}
       {leak.confoundNote && <p className="anConfound">{leak.confoundNote}</p>}
+      {chanceLabel(leak.chance) && (
+        <p className="anConfound">
+          Evidence {leak.strength} — {chanceLabel(leak.chance)}.
+        </p>
+      )}
     </td>
   );
 }

@@ -28,7 +28,8 @@
  */
 import { displayName } from '../idFormat';
 import { deathNode, hasRoom } from '../normalize';
-import type { EvidenceStrength, LeakResult, NodeVisit, NormalizedRun } from '../types';
+import type { LeakResult, NodeVisit, NormalizedRun } from '../types';
+import { capStrength, fisherTwoSided } from './evidence';
 import {
   SYNTHETIC_DELTA_CAP,
   healthyResult,
@@ -169,7 +170,13 @@ export function potionHoarding(completed: NormalizedRun[]): LeakResult {
   // a per-fight frequency would multiply the same evidence twice.
   const quietRunShare = quietRuns.length / completed.length;
   const bothSolid = winSide.fights >= 25 && lossSide.fights >= 25;
-  const strength: EvidenceStrength = bothSolid && gapPp >= MIN_GAP_PP ? 'moderate' : 'weak';
+  // The armed-share gap as a 2×2 over fights (got a potion / did not × wins /
+  // losses). Only meaningful when that gap is the evidence the card rests on.
+  const p =
+    gapPp >= MIN_GAP_PP
+      ? fisherTwoSided(winSide.armed, winSide.fights - winSide.armed, lossSide.armed, lossSide.fights - lossSide.armed)
+      : undefined;
+  const strength = capStrength(bothSolid && gapPp >= MIN_GAP_PP ? 'moderate' : 'weak', p);
 
   const body =
     gapPp >= MIN_GAP_PP
@@ -208,6 +215,7 @@ export function potionHoarding(completed: NormalizedRun[]): LeakResult {
       body: `Next 5 runs: every elite and boss gets a potion. Reaching the last fight of a run with ${HELD_BAR}+ potions unthrown counts as a miss.`,
     },
     strength,
+    chance: p,
     expectedWinsLost: rankScore(quietRunShare, rateDelta, strength),
     applicable: true,
   };

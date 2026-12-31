@@ -453,3 +453,91 @@ describe('moment copy', () => {
     expect(squeeze!.text).toContain('24/70 HP (34%)');
   });
 });
+
+// ---------- linked leaks mirror their detectors ----------
+//
+// The autopsy used to decide "this run fits that leak" with local rules that
+// had drifted from the detectors. Each test below is a run the OLD rule and
+// the detector disagreed about; the link now follows the detector.
+
+describe('linked leaks use the detector’s own predicate', () => {
+  // 7 Silent wins, 7 Defect wins, 14 Defect boss deaths, 2 Ironclad elite
+  // deaths: boss-entry-hp and removal-discipline both fire on this corpus.
+  const corpus = [...clones(win1779, 7), ...clones(win1776, 7), ...clones(loss1785, 14), ...clones(loss1774, 2)];
+  const leaks = detectLeaks(corpus);
+  const fired = (id: string) => leaks.some((l) => l.id === id && l.applicable && !l.healthy);
+
+  it('has both detectors firing (precondition)', () => {
+    expect(fired('boss-entry-hp')).toBe(true);
+    expect(fired('removal-discipline')).toBe(true);
+  });
+
+  it('does not call an ELITE death a low boss entry', () => {
+    // The Ironclad run dies to an act-1 elite. Entered at 30% HP it is a hurt
+    // elite fight — which the boss-entry card, counting boss fights only, never saw.
+    const hurt = clones(loss1774, 1)[0];
+    const before = hurt.nodes[hurt.nodes.length - 2].stats;
+    before.hp = Math.round(before.maxHp * 0.3);
+    expect(hurt.nodes[hurt.nodes.length - 1].rooms.map((r) => r.roomType)).toEqual(['elite']);
+    expect(buildAutopsy(hurt, [...corpus, hurt], leaks).linkedLeakIds).not.toContain('boss-entry-hp');
+  });
+
+  it('still links a boss death entered below 60%', () => {
+    expect(buildAutopsy(loss1785, [...corpus, loss1785], leaks).linkedLeakIds).toContain('boss-entry-hp');
+  });
+
+  it('does not link the removal card to a run that never shopped past a removal', () => {
+    // A floor-6 death that removed nothing. "Zero removals" used to be enough
+    // to link it; the card's own accusation is spending 75+ gold at a rich
+    // shop with no removal, which this run never did.
+    const bare = clones(loss1774, 1)[0];
+    for (const node of bare.nodes) node.stats.cardsRemoved = [];
+    expect(buildAutopsy(bare, [...corpus, bare], leaks).linkedLeakIds).not.toContain('removal-discipline');
+  });
+
+  it('links the removal card to a run the card itself would receipt', () => {
+    // 1785858459 removed cards AND shopped past three rich shops — it is in
+    // the card's own receipts, so the run page agrees.
+    expect(buildAutopsy(loss1785, [...corpus, loss1785], leaks).linkedLeakIds).toContain('removal-discipline');
+  });
+});
+
+describe('gold-at-death linking follows the act-stepped bar (100 / 150 / 200)', () => {
+  const richDeaths = clones(loss1785, 16).map((r) => {
+    r.nodes[r.nodes.length - 1].stats.gold = 300;
+    return r;
+  });
+  const leaks = detectLeaks(richDeaths);
+
+  /** Set the gold a run WALKED INTO its last node with (entry gold is derived from the node's deltas). */
+  const withEntryGold = (run: NormalizedRun, gold: number): NormalizedRun => {
+    const copy = clones(run, 1)[0];
+    const s = copy.nodes[copy.nodes.length - 1].stats;
+    s.gold = gold - s.goldSpent - s.goldLost - s.goldStolen + s.goldGained;
+    return copy;
+  };
+
+  it('has the observation firing (precondition)', () => {
+    expect(leaks.some((l) => l.id === 'gold-at-death' && l.applicable && !l.healthy)).toBe(true);
+  });
+
+  it('links an act-1 death carrying 120 — over that act’s 100, under the old flat 150', () => {
+    const run = withEntryGold(loss1774, 120);
+    expect(run.nodes[run.nodes.length - 1].act).toBe(1);
+    expect(buildAutopsy(run, [...richDeaths, run], leaks).linkedLeakIds).toContain('gold-at-death');
+  });
+
+  it('links an act-2 death at exactly the 150 bar', () => {
+    const run = withEntryGold(loss1785, 150);
+    expect(buildAutopsy(run, [...richDeaths, run], leaks).linkedLeakIds).toContain('gold-at-death');
+    const under = withEntryGold(loss1785, 149);
+    expect(buildAutopsy(under, [...richDeaths, under], leaks).linkedLeakIds).not.toContain('gold-at-death');
+  });
+
+  it('does not link an act-3 death carrying 160 — pocket change against that act’s 200', () => {
+    const run = withEntryGold(win1779, 160);
+    run.win = false;
+    expect(run.nodes[run.nodes.length - 1].act).toBe(3);
+    expect(buildAutopsy(run, [...richDeaths, run], leaks).linkedLeakIds).not.toContain('gold-at-death');
+  });
+});

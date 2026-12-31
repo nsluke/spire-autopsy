@@ -20,8 +20,10 @@
 import { characterName, displayName, shortDate } from './idFormat';
 import { floorEncounterId, floorTurns } from './floorLog';
 import { potionLabel } from './items';
+import { LOW_BOSS_ENTRY } from './leaks/helpers';
 import { nemesisId } from './leaks/nemesis';
 import { isHoardingDeath } from './leaks/potions';
+import { richShopGold, shoppedPastRemoval } from './leaks/removals';
 import { completedRuns, deathNode, entryGold, entryHpPct } from './normalize';
 import type {
   AutopsyMoment,
@@ -34,9 +36,6 @@ import type {
   RoomVisit,
 } from './types';
 
-const LOW_ENTRY = 0.6;
-/** Entry gold above this links / narrates gold-at-death — same line the observation draws. */
-const RICH_DEATH = 150;
 /** A point-of-no-return further than this from the death is a plateau, not a slide. */
 const SLIDE_FLOORS = 8;
 
@@ -195,14 +194,18 @@ export function buildAutopsy(run: NormalizedRun, allRuns: NormalizedRun[], leaks
   // ---------- linked leaks ----------
   // Healthy results ran but found no pattern — a run can't "exhibit" them.
   const applicableIds = new Set(leaks.filter((l) => l.applicable && !l.healthy).map((l) => l.id));
+  // Every link below is the linked detector's OWN predicate, imported from
+  // it — the rule drills.ts already follows. They used to be looser local
+  // copies: an elite death counted as a low BOSS entry, any run with zero
+  // removals (a floor-4 death included) "fit" the removal card, and gold was
+  // judged against a flat 150 after the observation moved to an act-stepped bar.
   const linkedLeakIds: string[] = [];
   if (death && applicableIds.has('boss-entry-hp')) {
     const entry = entryHpPct(run, lastIndex);
-    const big = death.rooms.some((r) => r.roomType === 'boss' || r.roomType === 'elite');
-    if (big && entry !== undefined && entry < LOW_ENTRY) linkedLeakIds.push('boss-entry-hp');
+    const atBoss = death.rooms.some((r) => r.roomType === 'boss');
+    if (atBoss && entry !== undefined && entry < LOW_BOSS_ENTRY) linkedLeakIds.push('boss-entry-hp');
   }
-  const totalRemoved = run.nodes.reduce((sum, n) => sum + n.stats.cardsRemoved.length, 0);
-  if (totalRemoved === 0 && applicableIds.has('removal-discipline')) linkedLeakIds.push('removal-discipline');
+  if (applicableIds.has('removal-discipline') && shoppedPastRemoval(run)) linkedLeakIds.push('removal-discipline');
   // Link the potion leak on the card's own predicate, not a looser one: an
   // elite/boss death entered holding potions that never got thrown.
   if (isHoardingDeath(run) && applicableIds.has('potion-hoarding')) linkedLeakIds.push('potion-hoarding');
@@ -210,7 +213,11 @@ export function buildAutopsy(run: NormalizedRun, allRuns: NormalizedRun[], leaks
   // page and the Coach agree on what killed this player.
   if (death && applicableIds.has('nemesis') && run.killedByEncounter === nemesisId(completedRuns(allRuns)))
     linkedLeakIds.push('nemesis');
-  if (death && applicableIds.has('gold-at-death') && entryGold(death) > RICH_DEATH)
+  if (
+    death &&
+    applicableIds.has('gold-at-death') &&
+    Math.max(0, Math.round(entryGold(death))) >= richShopGold(death.act)
+  )
     linkedLeakIds.push('gold-at-death');
 
   // ---------- narrative ----------

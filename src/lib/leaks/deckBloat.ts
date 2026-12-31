@@ -19,7 +19,9 @@
  * actually reached act 2, act-2 additions only across runs that reached act 3.
  * A run that died on floor 4 never got the chance to bloat.
  */
+import { completedRuns } from '../normalize';
 import type { EvidenceStrength, LeakResult, NormalizedRun } from '../types';
+import { capStrength, permutationP } from './evidence';
 import {
   SYNTHETIC_DELTA_CAP,
   healthyResult,
@@ -70,6 +72,21 @@ export function deckAdditions(run: NormalizedRun, throughAct: number): number {
     for (const gained of node.stats.cardsGained) seen.add(`${gained.id}|${gained.floorAdded ?? node.floor}`);
   }
   return seen.size;
+}
+
+/**
+ * The bar the card would quote on this history, for the trend line and for
+ * grading a drill accepted before bars were frozen onto drills. Empty when the
+ * detector's own cohort gate (3 wins and 3 losses past act 1) is not met.
+ */
+export function deckBloatContext(runs: NormalizedRun[]): { bar?: number } {
+  const reachedAct2 = completedRuns(runs).filter((r) => r.actsEntered >= 2);
+  const wins = reachedAct2.filter((r) => r.win);
+  const losses = reachedAct2.filter((r) => !r.win);
+  if (wins.length < 3 || losses.length < 3) return {};
+  return {
+    bar: act1Bar(mean1(wins.map((r) => deckAdditions(r, 1))), mean1(losses.map((r) => deckAdditions(r, 1)))),
+  };
 }
 
 export function deckBloatLeak(completed: NormalizedRun[]): LeakResult {
@@ -134,10 +151,15 @@ export function deckBloatLeak(completed: NormalizedRun[]): LeakResult {
       ? Math.max(0, winRate(lean) - winRate(bloated))
       : Math.min(SYNTHETIC_DELTA_CAP, (lossAct1 - winAct1) / 10);
 
-  const strength: EvidenceStrength =
+  const p = permutationP(
+    wins.map((r) => deckAdditions(r, 1)),
+    losses.map((r) => deckAdditions(r, 1)),
+  );
+  const counted: EvidenceStrength =
     wins.length >= 10 && losses.length >= 10 && lossAct1 - winAct1 >= 2
       ? 'moderate'
       : 'weak';
+  const strength = capStrength(counted, p);
 
   const runReceipts = mostRecent(
     losses.filter((r) => deckAdditions(r, 1) > bar),
@@ -169,6 +191,7 @@ export function deckBloatLeak(completed: NormalizedRun[]): LeakResult {
       body: `Next 5 runs: at most ${bar} cards added in act 1 — what your own wins carry. If a reward does not beat a card already in the deck, take the skip.`,
     },
     strength,
+    chance: p,
     expectedWinsLost: rankScore(bloatShare, rateDelta, strength),
     applicable: true,
     drillBar: bar,

@@ -17,12 +17,20 @@ import { displayName } from '../idFormat';
 import { deathNode, entryGold, entryHpPct, hasRoom } from '../normalize';
 import type { EvidenceStrength, LeakResult, NormalizedRun } from '../types';
 import { ATTACK_TARGET, draftProfile } from './damageDrafting';
+import { capStrength, permutationP } from './evidence';
 import { healthyResult, mean1, median, mostRecent, n1, notYetApplicable, pctLabel, rankScore, runTag, winRate } from './helpers';
 import { richShopGold } from './removals';
 
 const MIN_COMPLETED = 15;
 
 // ---------- elite-appetite ----------
+
+/**
+ * Below half an elite per run the two averages agree, and the observation says
+ * so. It used to hand out advice on any difference at all — including none:
+ * 2.2 against 2.2 read as "you have room to pick those fights more selectively".
+ */
+const MIN_ELITE_GAP = 0.5;
 
 function act1Elites(run: NormalizedRun): number {
   let count = 0;
@@ -74,12 +82,31 @@ export function eliteAppetite(completed: NormalizedRun[]): LeakResult {
       ? `first act-1 elite met with ${ATTACK_TARGET}+ attacks drafted: ${pctLabel(winRate(ready.map((p) => p.run)))} win rate across ${ready.length} runs vs ${pctLabel(winRate(light.map((p) => p.run)))} across ${light.length} runs that met it lighter`
       : undefined;
 
+  const eliteLine = `act-1 elites per run: ${winAvg} across ${wins.length} wins vs ${lossAvg} across ${losses.length} act-2+ losses`;
+  if (Math.abs(winAvg - lossAvg) < MIN_ELITE_GAP) {
+    return healthyResult(
+      ID,
+      'observation',
+      TITLE,
+      `You fight act-1 elites at about the same rate whether the run is won or lost — ${n1(winAvg)} in wins, ${n1(lossAvg)} in losses that reached act 2. Elite count is not what separates them.`,
+      [eliteLine, ...(powerLine ? [powerLine] : [])],
+    );
+  }
+
+  // The deck-power split is only an argument when it points the way the
+  // sentence claims. When lighter drafts won MORE, say that instead.
+  const readyRate = winRate(ready.map((p) => p.run));
+  const lightRate = winRate(light.map((p) => p.run));
+  const powerSentence = !powerLine
+    ? ''
+    : readyRate > lightRate
+      ? ` It is the deck that decides: meeting the first elite with ${ATTACK_TARGET}+ attacks drafted, you win ${pctLabel(readyRate)} of the time; meeting it lighter, ${pctLabel(lightRate)}.`
+      : ` Drafting ${ATTACK_TARGET}+ attacks before the first elite has not been the difference here: those runs won ${pctLabel(readyRate)} of the time, the lighter ones ${pctLabel(lightRate)}.`;
+
   const base = winsLean
     ? `Wins average ${n1(winAvg)} act-1 elites; act-2+ losses average ${n1(lossAvg)}. Gannon's math says 3 act-1 elites ≈ +3 relics, +1 rare card, ~+100 gold — the runs you win are collecting that; the runs you lose are starving for it by act 2.`
     : `In runs you win, you fight ${n1(winAvg)} act-1 elites on average; in losses that reached act 2, ${n1(lossAvg)}. Your losses actually fight act-1 elites at least as often as your wins do — so if you have been forcing early elites out of principle, your own history says you have room to pick those fights more selectively.`;
-  const body = powerLine
-    ? `${base} It is the deck that decides: meeting the first elite with ${ATTACK_TARGET}+ attacks drafted, you win ${pctLabel(winRate(ready.map((p) => p.run)))} of the time; meeting it lighter, ${pctLabel(winRate(light.map((p) => p.run)))}.`
-    : base;
+  const body = `${base}${powerSentence}`;
 
   // Receipts: the recent act-2+ losses that sit on the "wrong" side of the pattern.
   const offenders = winsLean
@@ -102,10 +129,7 @@ export function eliteAppetite(completed: NormalizedRun[]): LeakResult {
       format: 'count',
       sampleLabel: `${wins.length} wins vs ${losses.length} act-2+ losses`,
     },
-    receiptLines: [
-      `act-1 elites per run: ${winAvg} across ${wins.length} wins vs ${lossAvg} across ${losses.length} act-2+ losses`,
-      ...(powerLine ? [powerLine] : []),
-    ],
+    receiptLines: [eliteLine, ...(powerLine ? [powerLine] : [])],
     runReceipts,
     confoundNote:
       'Strong starts make elite fights safer, so healthy runs take more of them — elites are partly a marker of a run already going well. The deck-power split conditions on attacks drafted before the FIRST elite, not the deck you took into the third one.',
@@ -268,15 +292,16 @@ export function eventTax(completed: NormalizedRun[]): LeakResult {
     );
   }
 
-  const shareOf = (runs: NormalizedRun[]): number => {
-    const shares = runs
+  const sharesOf = (runs: NormalizedRun[]): number[] =>
+    runs
       .map(act1DamageSplit)
       .filter((s) => s.total > 0)
       .map((s) => s.event / s.total);
-    return shares.length ? shares.reduce((a, b) => a + b, 0) / shares.length : 0;
-  };
-  const deathShare = shareOf(act1Deaths);
-  const clearShare = shareOf(cleared);
+  const meanOf = (shares: number[]): number => (shares.length ? shares.reduce((a, b) => a + b, 0) / shares.length : 0);
+  const deathShares = sharesOf(act1Deaths);
+  const clearShares = sharesOf(cleared);
+  const deathShare = meanOf(deathShares);
+  const clearShare = meanOf(clearShares);
   const gapPp = (deathShare - clearShare) * 100;
 
   if (gapPp < 5) {
@@ -303,6 +328,8 @@ export function eventTax(completed: NormalizedRun[]): LeakResult {
       label: `${runTag(r)} · events took ${s.event} of ${s.total} act-1 damage${named}`,
     };
   });
+  const p = permutationP(deathShares, clearShares);
+  const strength = capStrength(gapPp >= 10 ? 'moderate' : 'weak', p);
   const worstLine = worst
     .slice(0, 3)
     .map((e) => `${displayName(e.id)} ${e.damage} HP over ${e.runs} ${e.runs === 1 ? 'run' : 'runs'}`)
@@ -329,9 +356,10 @@ export function eventTax(completed: NormalizedRun[]): LeakResult {
     ],
     runReceipts,
     confoundNote:
-      'Correlation — a struggling run may also gamble on events out of need. Damage is attributed to the event room it was recorded at, so a node holding two events bills the first.',
-    strength: gapPp >= 10 ? 'moderate' : 'weak',
-    expectedWinsLost: rankScore(act1Deaths.length / completed.length, gapPp / 100, gapPp >= 10 ? 'moderate' : 'weak'),
+      'Correlation — a struggling run may also gamble on events out of need. A run that died early also has fewer fights to dilute one event, which lifts its share on its own. Damage is attributed to the event room it was recorded at, so a node holding two events bills the first.',
+    strength,
+    chance: p,
+    expectedWinsLost: rankScore(act1Deaths.length / completed.length, gapPp / 100, strength),
     applicable: true,
   };
 }

@@ -295,6 +295,13 @@ export interface LeakResult {
    */
   drillSubject?: string;
   strength: EvidenceStrength;
+  /**
+   * Probability (0..1) that chance alone produces a gap at least as large as
+   * the one this card rests on — see leaks/evidence.ts. It caps `strength`,
+   * and the UI prints it beside the label so "weak" comes with its reason.
+   * Undefined when the card makes no cohort comparison to test.
+   */
+  chance?: number;
   /** ranking key: estimated wins lost per 100 runs (heuristic) */
   expectedWinsLost: number;
   /** false when the corpus is too small for this detector to speak */

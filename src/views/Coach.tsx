@@ -154,7 +154,10 @@ export default function Coach({ runs }: { runs: NormalizedRun[] }) {
         const name = characterName(v.character);
         const line = v.newFrontier
           ? v.nextTarget !== undefined
-            ? `A${v.ascension} ${name} — beaten. The wall moves to A${v.nextTarget}.`
+            ? v.nextTarget === v.ascension + 1
+              ? `A${v.ascension} ${name} — beaten. The wall moves to A${v.nextTarget}.`
+              : // Already playing above this level: the wall did not move.
+                `A${v.ascension} ${name} — beaten. The wall still stands at A${v.nextTarget}.`
             : `A${v.ascension} ${name} — beaten. Nothing above it to take.`
           : `A win at A${v.ascension} — ${name} holds the level.`;
         return (

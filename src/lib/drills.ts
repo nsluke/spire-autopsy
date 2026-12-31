@@ -16,7 +16,8 @@
 import { completedRuns, entryGold, entryHpPct, hasRoom } from './normalize';
 import { displayName, shortDate, characterName } from './idFormat';
 import { ATTACK_TARGET, draftProfile } from './leaks/damageDrafting';
-import { ACT1_ADD_TARGET, deckAdditions } from './leaks/deckBloat';
+import { ACT1_ADD_TARGET, deckAdditions, deckBloatContext } from './leaks/deckBloat';
+import { LOW_BOSS_ENTRY } from './leaks/helpers';
 import { TURN_TARGET, hallwayFights, medianHallwayTurns } from './leaks/fightPacing';
 import { meetings, nemesisContext } from './leaks/nemesis';
 import { HELD_BAR, beltAtLastFight, hardFights } from './leaks/potions';
@@ -83,7 +84,8 @@ export interface DrillProgress {
   complete: boolean;
 }
 
-const LOW = 0.6;
+/** The boss-door line — the detector's own constant, never a local copy. */
+const LOW = LOW_BOSS_ENTRY;
 
 /**
  * Every grader below mirrors its detector's predicate EXACTLY, including what
@@ -191,6 +193,7 @@ export const DRILLS: Record<string, DrillDef> = {
     title: 'Skip the filler',
     assignment: `At most ${ACT1_ADD_TARGET} cards added in act 1. If a reward does not beat a card already in the deck, take the skip.`,
     targetRuns: 5,
+    context: deckBloatContext,
     grade(run, bar = ACT1_ADD_TARGET) {
       if (run.actsEntered < 2) return { verdict: 'na', note: 'the run ended inside act 1' };
       const added = deckAdditions(run, 1);
@@ -359,7 +362,10 @@ const RATE_FNS: Record<string, (run: NormalizedRun, ctx?: DrillContext) => numbe
     if (!fights.length) return undefined;
     return fights.filter((n) => n.stats.potionsUsed.length === 0).length / fights.length;
   },
-  'deck-bloat': (run) => (run.actsEntered < 2 ? undefined : deckAdditions(run, 1) > ACT1_ADD_TARGET ? 1 : 0),
+  // deckBloat.ts headline: act-1 drafts over THIS player's bar — the number the
+  // card quotes, not the genre default it starts from.
+  'deck-bloat': (run, ctx) =>
+    run.actsEntered < 2 ? undefined : deckAdditions(run, 1) > (ctx?.bar ?? ACT1_ADD_TARGET) ? 1 : 0,
   'upgrade-tempo': (run) => {
     const entries = bossEntries(run);
     if (!entries.length) return undefined;

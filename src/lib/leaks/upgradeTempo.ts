@@ -21,6 +21,7 @@
 import { displayName } from '../idFormat';
 import { deathNode, hasRoom } from '../normalize';
 import type { EvidenceStrength, LeakResult, NormalizedRun } from '../types';
+import { capStrength, fisherTwoSided } from './evidence';
 import { healthyResult, mean1, mostRecent, n1, notYetApplicable, pctLabel, rankScore, runTag } from './helpers';
 
 const ID = 'upgrade-tempo';
@@ -126,8 +127,12 @@ export function upgradeTempoLeak(completed: NormalizedRun[]): LeakResult {
   }
 
   const bothSolid = short.length >= 20 && stocked.length >= 20;
-  const strength: EvidenceStrength = bothSolid ? 'strong' : short.length >= 10 && stocked.length >= 10 ? 'moderate' : 'weak';
-  const ratioBadge = bothSolid && stockedRate > 0 ? `${(shortRate / stockedRate).toFixed(1)}× deadlier` : undefined;
+  const counted: EvidenceStrength = bothSolid ? 'strong' : short.length >= 10 && stocked.length >= 10 ? 'moderate' : 'weak';
+  // Counts cap from below, the exact test from above — see evidence.ts.
+  const p = fisherTwoSided(shortDeaths, short.length - shortDeaths, stockedDeaths, stocked.length - stockedDeaths);
+  const strength = capStrength(counted, p);
+  const ratioBadge =
+    strength === 'strong' && bothSolid && stockedRate > 0 ? `${(shortRate / stockedRate).toFixed(1)}× deadlier` : undefined;
 
   const runReceipts = mostRecent(
     short.filter((e) => e.died),
@@ -164,6 +169,7 @@ export function upgradeTempoLeak(completed: NormalizedRun[]): LeakResult {
       body: `Next 5 runs: reach each act boss with ${UPGRADES_PER_ACT} upgrades per act banked. Above half HP, the campfire is a forge.`,
     },
     strength,
+    chance: p,
     expectedWinsLost: rankScore(short.length / completed.length, shortRate - stockedRate, strength),
     applicable: true,
   };

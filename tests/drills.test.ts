@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { computeDrillProgress, behaviorTrend, DRILLS, type ActiveDrill } from '../src/lib/drills';
 import { detectLeaks } from '../src/lib/leaks';
+import { deckBloatContext } from '../src/lib/leaks/deckBloat';
 import { normalizeRun } from '../src/lib/normalize';
 import type { NormalizedRun } from '../src/lib/types';
 
@@ -277,6 +278,34 @@ describe('behaviorTrend', () => {
   it('returns undefined below the window and for unknown leaks', () => {
     expect(behaviorTrend('boss-entry-hp', [at(winSilent, T0)], 10)).toBeUndefined();
     expect(behaviorTrend('nope', [at(winSilent, T0)])).toBeUndefined();
+  });
+});
+
+describe('deck-bloat trend uses the bar the card quotes', () => {
+  const winDefect = loadFixture('1776190046'); // 9 cards added in act 1
+  // lossDefect adds 12. Wins 9, losses 12 → this player's bar is 9, not the default 8.
+  const runs = [
+    ...Array.from({ length: 6 }, (_, i) => at(lossDefect, T0 + i * 100)),
+    ...Array.from({ length: 6 }, (_, i) => at(winDefect, T0 + 1000 + i * 100)),
+  ];
+
+  it('derives the same bar the detector prints', () => {
+    expect(deckBloatContext(runs).bar).toBe(9);
+    expect(deckBloatContext(runs.slice(0, 6)).bar).toBeUndefined(); // no wins: the card would not speak
+  });
+
+  it('trends drafts over 9, so a 9-card draft is on the bar and not over it', () => {
+    const trend = behaviorTrend('deck-bloat', runs, 4)!;
+    expect(trend).toHaveLength(12);
+    expect(trend[3].rate).toBe(1); // four 12-card drafts
+    // Four 9-card drafts: 0 against this player's bar. Against the default 8
+    // the curve read 1 here — every winning run drawn as a miss.
+    expect(trend[trend.length - 1].rate).toBe(0);
+  });
+
+  it('grades a drill that predates frozen bars against the same number', () => {
+    const progress = computeDrillProgress(drill('deck-bloat'), [...runs.map((r) => ({ ...r, startTime: r.startTime - 5000 })), at(winDefect, T0 + 5000)])!;
+    expect(progress.graded.at(-1)).toMatchObject({ verdict: 'pass', note: '9 cards added in act 1' });
   });
 });
 

@@ -26,6 +26,7 @@
  */
 import { cardType, metadataCoverage } from '../cards';
 import type { CardRef, EvidenceStrength, LeakResult, NormalizedRun } from '../types';
+import { capStrength, permutationP } from './evidence';
 import { SYNTHETIC_DELTA_CAP, healthyResult, mean1, mostRecent, n1, notYetApplicable, pctLabel, rankScore, runTag, winRate } from './helpers';
 
 const ID = 'damage-drafting';
@@ -130,7 +131,12 @@ export function damageDraftingLeak(completed: NormalizedRun[]): LeakResult {
     );
   }
 
-  const strength: EvidenceStrength = winAvg - lossAvg >= 1 && wins.length >= 8 ? 'moderate' : 'weak';
+  const p = permutationP(
+    wins.map((x) => x.attacksBeforeElite),
+    losses.map((x) => x.attacksBeforeElite),
+  );
+  const counted: EvidenceStrength = winAvg - lossAvg >= 1 && wins.length >= 8 ? 'moderate' : 'weak';
+  const strength = capStrength(counted, p);
 
   const offenders = losses.filter((p) => p.attacksBeforeElite < ATTACK_TARGET);
   const runReceipts = mostRecent(offenders, (p) => p.run.startTime, 5).map((p) => ({
@@ -173,7 +179,11 @@ export function damageDraftingLeak(completed: NormalizedRun[]): LeakResult {
       body: `Next 5 runs: add at least ${ATTACK_TARGET} attack cards before your first elite fight — rewards, shops, and events all count.`,
     },
     strength,
-    expectedWinsLost: rankScore(lowLossShare, rateDelta, strength),
+    chance: p,
+    // Per-RUN frequency: the share of ALL completed runs that met their first
+    // elite light. This used to be the share of LOSSES that did, which is a
+    // different (and larger) denominator than the win-rate gap it multiplies.
+    expectedWinsLost: rankScore(light.length / completed.length, rateDelta, strength),
     applicable: true,
   };
 }
